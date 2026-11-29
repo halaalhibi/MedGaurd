@@ -48,8 +48,13 @@ class PrescriptionRepository(ABC):
     # --- Patients & Medications ----------------------------------------------
 
     @abstractmethod
-    def list_patients(self) -> list[Patient]:
-        """Return all registered patients ordered by ID."""
+    def list_patients(self, owner_username: str) -> list[Patient]:
+        """Return all patients managed by the given user, ordered by ID."""
+        pass
+
+    @abstractmethod
+    def is_patient_managed_by(self, patient_id: str, owner_username: str) -> bool:
+        """Return True if the given user owns/manages the specified patient."""
         pass
 
     @abstractmethod
@@ -68,8 +73,13 @@ class PrescriptionRepository(ABC):
         pass
 
     @abstractmethod
-    def add_patient(self, patient: Patient, condition_codes: list[str]) -> None:
-        """Create or update a patient node and link their existing conditions."""
+    def add_patient(
+        self,
+        patient: Patient,
+        condition_codes: list[str],
+        owner_username: str,
+    ) -> None:
+        """Create or update a patient node, link their conditions, and assign ownership."""
         pass
 
     @abstractmethod

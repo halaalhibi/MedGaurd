@@ -10,6 +10,7 @@ from uuid import uuid4
 from database.base import PrescriptionRepository
 from domain.alerts import AlertChannel
 from domain.models import (
+    AuthorizationError,
     NotFoundError,
     Patient,
     PrescriptionDecision,
@@ -60,8 +61,12 @@ class PrescriptionService:
         """
         pass
 
-    def get_patient_overview(self, patient_id: str) -> dict:
-        """Return a patient's profile, conditions, prescription history, and graph data."""
+    def list_patients_for_user(self, user: User) -> list[Patient]:
+        """Return only the patients owned/managed by the given clinician."""
+        pass
+
+    def get_patient_overview(self, patient_id: str, user: User) -> dict:
+        """Verify ownership, then return the patient's profile, conditions, history, and graph."""
         pass
 
     def register_patient(
@@ -71,6 +76,7 @@ class PrescriptionService:
         age: int,
         weight_kg: float,
         condition_codes: list[str],
+        user: User,
     ) -> Patient:
-        """Validate patient details and persist a new patient record with conditions."""
+        """Validate patient details and persist a new patient owned by the given clinician."""
         pass

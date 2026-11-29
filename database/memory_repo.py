@@ -47,8 +47,12 @@ class InMemoryRepository(PrescriptionRepository):
 
     # --- Patients & Medications ----------------------------------------------
 
-    def list_patients(self) -> list[Patient]:
-        """Return all stored patients sorted by patient ID."""
+    def list_patients(self, owner_username: str) -> list[Patient]:
+        """Return all stored patients managed by owner_username, sorted by patient ID."""
+        pass
+
+    def is_patient_managed_by(self, patient_id: str, owner_username: str) -> bool:
+        """Return True if patient_id is linked to owner_username in memory."""
         pass
 
     def get_patient(self, patient_id: str) -> Patient | None:
@@ -63,8 +67,13 @@ class InMemoryRepository(PrescriptionRepository):
         """Return prescription history records for the given patient, newest first."""
         pass
 
-    def add_patient(self, patient: Patient, condition_codes: list[str]) -> None:
-        """Store or update a patient and link their condition codes."""
+    def add_patient(
+        self,
+        patient: Patient,
+        condition_codes: list[str],
+        owner_username: str,
+    ) -> None:
+        """Store or update a patient, link their conditions, and record owner_username."""
         pass
 
     def list_medications(self) -> list[Medication]:

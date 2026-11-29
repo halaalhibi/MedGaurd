@@ -56,8 +56,12 @@ class Neo4jRepository(PrescriptionRepository):
 
     # --- Patients & Medications ----------------------------------------------
 
-    def list_patients(self) -> list[Patient]:
-        """Query all :Patient nodes ordered by patient ID."""
+    def list_patients(self, owner_username: str) -> list[Patient]:
+        """Query :Patient nodes linked via (:User)-[:MANAGES]->(:Patient) for owner_username."""
+        pass
+
+    def is_patient_managed_by(self, patient_id: str, owner_username: str) -> bool:
+        """Check whether (:User {username})-[:MANAGES]->(:Patient {id}) exists."""
         pass
 
     def get_patient(self, patient_id: str) -> Patient | None:
@@ -72,8 +76,13 @@ class Neo4jRepository(PrescriptionRepository):
         """Fetch a patient's prescription history along with medication and issuer details."""
         pass
 
-    def add_patient(self, patient: Patient, condition_codes: list[str]) -> None:
-        """Merge a :Patient node and attach [:HAS_CONDITION] relationships in one transaction."""
+    def add_patient(
+        self,
+        patient: Patient,
+        condition_codes: list[str],
+        owner_username: str,
+    ) -> None:
+        """Merge a :Patient node, attach [:HAS_CONDITION] links, and link [:MANAGES] from owner."""
         pass
 
     def list_medications(self) -> list[Medication]:
