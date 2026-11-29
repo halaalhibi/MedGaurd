@@ -1,0 +1,13 @@
+# Environment secrets
+.env
+
+# Python cache & virtual environments
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.idea/
+
+# Runtime logs and temporary exports
+*.log
