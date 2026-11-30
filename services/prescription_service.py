@@ -66,15 +66,11 @@ class PrescriptionService:
     # ------------------------------------------------------------------ helpers
 
     def _get_accessible_patient(self, patient_id: str, user: User) -> Patient:
-        """Return the patient, or raise if it doesn't exist or the doctor doesn't own it.
-
-        Doctors may only access their own patients. Pharmacists review prescriptions
-        for any patient, so the ownership check is skipped for them.
-        """
+        """Return the patient, or raise if it does not exist or is not managed by this user."""
         patient = self._repo.get_patient(patient_id)
         if patient is None:
             raise NotFoundError(f"Patient '{patient_id}' was not found.")
-        if user.role == "DOCTOR" and not self._repo.is_patient_managed_by(patient_id, user.username):
+        if not self._repo.is_patient_managed_by(patient_id, user.username):
             raise AuthorizationError(f"You do not have access to patient '{patient_id}'.")
         return patient
 
@@ -134,8 +130,9 @@ class PrescriptionService:
         report = self._evaluate_rules(request, medication)
 
         # 3. Decide the status with the chosen policy (strategy pattern)
+        clean_reason = (override_reason or "").strip()
         policy = get_policy(policy_name)
-        status = policy(report, user, override_reason.strip())
+        status = policy(report, user, clean_reason)
 
         # 4. Suggest safer medications from the same therapeutic class
         alternatives = []
@@ -152,7 +149,7 @@ class PrescriptionService:
             request,
             user.username,
             status,
-            override_reason.strip(),
+            clean_reason,
             alert,
         )
 

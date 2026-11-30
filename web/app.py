@@ -4,11 +4,8 @@ Handles HTTP requests, clinician login sessions, HTML template rendering,
 and the JSON graph endpoint while delegating all business logic to services.
 """
 
-from io import StringIO
-
 from flask import (
     Flask,
-    Response,
     flash,
     jsonify,
     redirect,
@@ -19,8 +16,14 @@ from flask import (
 )
 
 from database.base import PrescriptionRepository
-from domain.alerts import write_safety_receipt
-from domain.models import MedGaurdError, PrescriptionRequest
+from domain.models import (
+    AuthorizationError,
+    DatabaseConnectionError,
+    MedGaurdError,
+    NotFoundError,
+    PrescriptionRequest,
+    ValidationError,
+)
 from services.auth_service import AuthService
 from services.prescription_service import PrescriptionService
 
@@ -35,51 +38,179 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
 
     def _current_user():
         """Return the currently logged-in User from the Flask session, or None."""
-        pass
+        username = session.get("username")
+        if not username:
+            return None
+        user = repo.get_user(username)
+        if user is None:
+            session.clear()
+        return user
 
     @app.get("/login")
     def login_page():
         """Render the clinician login page."""
-        pass
+        if _current_user() is not None:
+            return redirect(url_for("dashboard"))
+        return render_template("login.html")
 
     @app.post("/login")
     def login_submit():
         """Authenticate username and password via AuthService and start a session."""
-        pass
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        try:
+            user = auth_service.authenticate(username, password)
+        except AuthorizationError as err:
+            flash(str(err), "error")
+            return render_template("login.html"), 401
+        session["username"] = user.username
+        flash(f"Welcome, {user.full_name} ({user.role}).", "success")
+        return redirect(url_for("dashboard"))
 
     @app.post("/logout")
     def logout():
         """Clear the active clinician session and redirect to the login page."""
-        pass
+        session.clear()
+        flash("You have been signed out.", "info")
+        return redirect(url_for("login_page"))
 
     @app.get("/")
     def dashboard():
-        """Render the main dashboard showing all patients and recent safety alerts."""
-        pass
+        """Render the main dashboard showing managed patients and recent safety alerts."""
+        user = _current_user()
+        if user is None:
+            return redirect(url_for("login_page"))
+
+        patients = rx_service.list_patients_for_user(user)
+        patient_rows = [
+            {"patient": p, "conditions": repo.get_patient_conditions(p.id)}
+            for p in patients
+        ]
+        alerts = repo.list_alerts(limit=10)
+        return render_template(
+            "dashboard.html",
+            user=user,
+            patient_rows=patient_rows,
+            alerts=alerts,
+        )
 
     @app.post("/patients")
     def add_patient():
         """Create a new patient record from form input via PrescriptionService."""
-        pass
+        user = _current_user()
+        if user is None:
+            return redirect(url_for("login_page"))
+
+        patient_id = request.form.get("patient_id", "")
+        name = request.form.get("name", "")
+        age = request.form.get("age", "")
+        weight_kg = request.form.get("weight_kg", "")
+        condition_codes = request.form.getlist("condition_codes")
+
+        patient = rx_service.register_patient(
+            patient_id=patient_id,
+            name=name,
+            age=age,
+            weight_kg=weight_kg,
+            condition_codes=condition_codes,
+            user=user,
+        )
+        flash(f"Patient {patient.name} ({patient.id}) registered.", "success")
+        return redirect(url_for("patient_detail", patient_id=patient.id))
 
     @app.get("/patients/<patient_id>")
     def patient_detail(patient_id: str):
         """Render a patient's clinical chart, prescription form, and interactive graph."""
-        pass
+        user = _current_user()
+        if user is None:
+            return redirect(url_for("login_page"))
+
+        overview = rx_service.get_patient_overview(patient_id, user)
+        return render_template(
+            "patient.html",
+            user=user,
+            patient=overview["patient"],
+            conditions=overview["conditions"],
+            prescriptions=overview["prescriptions"],
+            medications=overview["medications"],
+            decision=None,
+            highlighted_nodes=[],
+        )
 
     @app.post("/patients/<patient_id>/prescribe")
     def prescribe_submit(patient_id: str):
         """Evaluate a prescription form submission and render the safety decision and alternatives."""
-        pass
+        user = _current_user()
+        if user is None:
+            return redirect(url_for("login_page"))
+
+        med_code = request.form.get("med_code", "")
+        dose_mg = request.form.get("dose_mg", "")
+        frequency_per_day = request.form.get("frequency_per_day", "1")
+        prescribed_on = request.form.get("prescribed_on", "") or None
+        policy_name = request.form.get("policy", "strict")
+        override_reason = request.form.get("override_reason", "")
+
+        req = PrescriptionRequest(
+            patient_id=patient_id,
+            med_code=med_code,
+            dose_mg=dose_mg,
+            frequency_per_day=frequency_per_day,
+            prescribed_on=prescribed_on,
+        )
+        decision = rx_service.prescribe(
+            request=req,
+            user=user,
+            policy_name=policy_name,
+            override_reason=override_reason,
+        )
+
+        highlighted: list[str] = []
+        for conflict in decision.report.conflicts:
+            for node_id in conflict.path_nodes:
+                if node_id not in highlighted:
+                    highlighted.append(node_id)
+
+        overview = rx_service.get_patient_overview(patient_id, user)
+        return render_template(
+            "patient.html",
+            user=user,
+            patient=overview["patient"],
+            conditions=overview["conditions"],
+            prescriptions=overview["prescriptions"],
+            medications=overview["medications"],
+            decision=decision,
+            highlighted_nodes=highlighted,
+        )
 
     @app.get("/api/patients/<patient_id>/graph")
     def patient_graph_api(patient_id: str):
         """Return JSON nodes and edges for interactive vis-network graph rendering."""
-        pass
+        user = _current_user()
+        if user is None:
+            return jsonify({"error": "Authentication required."}), 401
+
+        overview = rx_service.get_patient_overview(patient_id, user)
+        return jsonify(overview["graph"])
 
     @app.errorhandler(MedGaurdError)
     def handle_domain_error(err: MedGaurdError):
-        """Catch domain exceptions cleanly and flash a readable error message."""
-        pass
+        """Catch domain exceptions cleanly and return JSON for APIs or flash a message for HTML."""
+        status_code = 400
+        if isinstance(err, AuthorizationError):
+            status_code = 403
+        elif isinstance(err, NotFoundError):
+            status_code = 404
+        elif isinstance(err, DatabaseConnectionError):
+            status_code = 503
+
+        if request.path.startswith("/api/"):
+            return jsonify({"error": str(err)}), status_code
+
+        flash(str(err), "error")
+        referrer = request.referrer
+        if referrer and request.host_url in referrer:
+            return redirect(referrer)
+        return redirect(url_for("dashboard" if _current_user() else "login_page"))
 
     return app
