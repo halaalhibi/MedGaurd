@@ -11,15 +11,13 @@ from datetime import date
 # =============================================================================
 # Custom Exceptions
 # =============================================================================
-# Used instead of raw Python errors so CLI and Flask can catch MedGaurdError
-# and display clean, user-friendly messages with zero Python tracebacks.
 
 class MedGaurdError(Exception):
     """Base exception for all MedGaurd domain and application errors."""
 
 
 class ValidationError(MedGaurdError):
-    """Raised when user input breaks a business or format rule (e.g., negative dose, bad date)."""
+    """Raised when user input breaks a business or format rule."""
 
 
 class NotFoundError(MedGaurdError):
@@ -27,7 +25,7 @@ class NotFoundError(MedGaurdError):
 
 
 class AuthorizationError(MedGaurdError):
-    """Raised when a user lacks permission for an action (e.g., DOCTOR trying to override)."""
+    """Raised when a user lacks permission for an action or patient record."""
 
 
 class DatabaseConnectionError(MedGaurdError):
@@ -60,7 +58,7 @@ class Patient:
 
 @dataclass
 class Condition:
-    """Represents a patient allergy or chronic disease (e.g., Penicillin allergy, Ulcer)."""
+    """Represents a patient allergy or chronic disease."""
 
     code: str
     name: str
@@ -81,7 +79,7 @@ class Medication:
 
     code: str
     name: str
-    therapeutic_class: str  # e.g., "Painkiller", "Antibiotic" (used for safe alternatives)
+    therapeutic_class: str
     min_dose_mg: float
     max_dose_mg: float
     daily_max_mg: float
@@ -91,8 +89,8 @@ class Medication:
 class Conflict:
     """Represents one safety issue found by a SafetyRule.
 
-    path_nodes stores the Neo4j node IDs involved so the Flask graph UI
-    can highlight the exact danger path in red.
+    path_nodes stores the node IDs involved so the web graph UI
+    can highlight the conflict path in red.
     """
 
     rule_name: str
@@ -103,12 +101,12 @@ class Conflict:
 
 @dataclass
 class SafetyAlert:
-    """Represents an alert record saved to Neo4j when a prescription is blocked or overridden."""
+    """Represents an alert record saved when a prescription is blocked or overridden."""
 
     id: str
     severity: str
     message: str
-    created_at: str  # ISO timestamp string
+    created_at: str
     channel: str
 
 
@@ -119,9 +117,8 @@ class SafetyAlert:
 class PrescriptionRequest:
     """Validated request to prescribe a medication to a patient.
 
-    Uses encapsulation (_dose_mg, _frequency_per_day, _prescribed_on) and
-    read-only @property getters so invalid dosage or date values can never
-    enter the safety engine or database.
+    Stores core values privately and exposes read-only @property getters
+    so invalid doses, frequencies, or dates cannot enter the safety engine.
     """
 
     def __init__(
@@ -133,42 +130,86 @@ class PrescriptionRequest:
         prescribed_on: str | None = None,
     ) -> None:
         """Validate all inputs (positive dose, >=1 frequency, YYYY-MM-DD date) and store privately."""
-        pass
+        clean_patient = str(patient_id).strip()
+        clean_med = str(med_code).strip().upper()
+        if not clean_patient:
+            raise ValidationError("Patient ID cannot be empty.")
+        if not clean_med:
+            raise ValidationError("Medication code cannot be empty.")
+
+        try:
+            numeric_dose = float(dose_mg)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("Dose must be a valid number.") from exc
+        if numeric_dose <= 0:
+            raise ValidationError("Dose must be greater than 0 mg.")
+
+        try:
+            numeric_freq = int(frequency_per_day)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("Frequency per day must be a whole number.") from exc
+        if numeric_freq < 1 or numeric_freq > 24:
+            raise ValidationError("Frequency per day must be between 1 and 24.")
+
+        if prescribed_on is None or str(prescribed_on).strip() == "":
+            parsed_date = date.today()
+        else:
+            raw_date = str(prescribed_on).strip()
+            if len(raw_date) != 10:
+                raise ValidationError("Date must follow strict YYYY-MM-DD format.")
+            try:
+                parsed_date = date.fromisoformat(raw_date)
+            except ValueError as exc:
+                raise ValidationError(f"Invalid date '{raw_date}'. Use YYYY-MM-DD.") from exc
+
+        self._patient_id = clean_patient
+        self._med_code = clean_med
+        self._dose_mg = numeric_dose
+        self._frequency_per_day = numeric_freq
+        self._prescribed_on = parsed_date
 
     @property
     def patient_id(self) -> str:
         """Return the target patient ID (read-only)."""
-        pass
+        return self._patient_id
 
     @property
     def med_code(self) -> str:
         """Return the target medication code (read-only)."""
-        pass
+        return self._med_code
 
     @property
     def dose_mg(self) -> float:
         """Return the validated single dose in milligrams (read-only)."""
-        pass
+        return self._dose_mg
 
     @property
     def frequency_per_day(self) -> int:
         """Return how many times per day the medication is taken (read-only)."""
-        pass
+        return self._frequency_per_day
 
     @property
     def prescribed_on(self) -> date:
         """Return the validated prescription date (read-only)."""
-        pass
+        return self._prescribed_on
 
     @property
     def daily_dose_mg(self) -> float:
         """Compute total daily intake: dose_mg * frequency_per_day."""
-        pass
+        return self._dose_mg * self._frequency_per_day
 
 
 # =============================================================================
 # Safety Report
 # =============================================================================
+
+SEVERITY_RANK = {
+    "NONE": 0,
+    "LOW": 1,
+    "MODERATE": 2,
+    "SEVERE": 3,
+}
+
 
 @dataclass
 class SafetyReport:
@@ -178,17 +219,24 @@ class SafetyReport:
 
     def __add__(self, other: "SafetyReport") -> "SafetyReport":
         """Combine two SafetyReports into a new report without mutating the originals."""
-        pass
+        if not isinstance(other, SafetyReport):
+            return NotImplemented
+        return SafetyReport(conflicts=[*self.conflicts, *other.conflicts])
 
     @property
     def highest_severity(self) -> str:
         """Return the worst severity present: 'NONE', 'LOW', 'MODERATE', or 'SEVERE'."""
-        pass
+        if not self.conflicts:
+            return "NONE"
+        return max(
+            (c.severity for c in self.conflicts),
+            key=lambda sev: SEVERITY_RANK.get(sev, 0),
+        )
 
     @property
     def is_safe(self) -> bool:
         """Return True if there are no MODERATE or SEVERE conflicts."""
-        pass
+        return SEVERITY_RANK.get(self.highest_severity, 0) < SEVERITY_RANK["MODERATE"]
 
 
 # =============================================================================
@@ -197,7 +245,7 @@ class SafetyReport:
 
 @dataclass
 class PrescriptionDecision:
-    """Complete outcome returned by RxService to both Flask Web UI and CLI."""
+    """Complete outcome returned by PrescriptionService to both Flask Web UI and CLI."""
 
     prescription_id: str
     patient_id: str
