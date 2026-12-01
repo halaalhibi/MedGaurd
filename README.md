@@ -29,7 +29,7 @@ Modeling these links natively in Neo4j avoids deeply nested SQL join tables and 
   - `services/formatter.py` — `@singledispatch` and `@overload` display formatters
 - `web/` — Flask Web UI
   - `web/app.py` — Flask routes and JSON graph API
-  - `web/templates/` — Jinja2 HTML templates (`base.html`, `login.html`, `dashboard.html`, `patient.html`)
+  - `web/templates/` — Jinja2 HTML templates (`base.html`, `_components.html`, `login.html`, `dashboard.html`, `medications.html`, `patient.html`)
   - `web/static/` — Stylesheet (`style.css`) and interactive graph script (`graph.js`)
 - `cli.py` — Argument-parsed CLI (`seed`, `patient`, `prescribe`, `alerts`, `serve`)
 - `config.py` — Environment configuration loader (`.env`)

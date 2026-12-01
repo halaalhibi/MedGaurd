@@ -4,8 +4,6 @@ Provides argument-parsed commands for seeding data, inspecting patients,
 evaluating prescriptions, viewing safety alerts, and launching the Flask Web UI.
 """
 
-"""Commands for running MedGaurd from the terminal."""
-
 import argparse
 import sys
 from pathlib import Path
@@ -16,8 +14,9 @@ from database.memory_repo import InMemoryRepository
 from database.neo4j_repo import Neo4jRepository
 from database.seed import seed_database
 from domain.alerts import ConsoleAlert, LogFileAlert, write_safety_receipt
-from domain.models import MedGaurdError, PrescriptionRequest
+from domain.models import MedGaurdError, PrescriptionRequest, ValidationError
 from services.auth_service import AuthService
+from services.formatter import format_display
 from services.prescription_service import PrescriptionService
 from web.app import create_app
 
@@ -135,30 +134,30 @@ def handle_prescribe(
         override_reason=args.override_reason,
     )
 
-    print(f"Prescription status: {result.status}")
-    print(f"Patient: {result.patient_id}")
-    print(f"Medication: {result.med_code}")
-
-    for conflict in result.report.conflicts:
-        print(f"[{conflict.severity}] {conflict.message}")
-
-    if result.alternatives:
-        print("Other options:")
-        for med in result.alternatives:
-            print(f"- {med.name}")
+    print(format_display(result))
 
     if args.receipt:
-        with Path(args.receipt).open("w", encoding="utf-8") as file:
+        base_dir = Path.cwd().resolve()
+        target = Path(args.receipt)
+        resolved = target.resolve() if target.is_absolute() else (base_dir / target).resolve()
+        try:
+            resolved.relative_to(base_dir)
+        except ValueError as exc:
+            raise ValidationError(
+                f"Receipt path '{args.receipt}' must stay inside '{base_dir}'."
+            ) from exc
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        with resolved.open("w", encoding="utf-8") as file:
             write_safety_receipt(file, result)
-        print(f"Receipt saved to {args.receipt}")
+        print(f"\nReceipt saved to {resolved}")
 
     return 0
 
 
 def handle_alerts(repo: PrescriptionRepository, args: argparse.Namespace) -> int:
     """Show recent safety alerts."""
-    if args.limit < 0:
-        raise ValueError("The alert limit cannot be negative.")
+    if args.limit <= 0:
+        raise ValidationError("The alert limit must be a positive integer.")
 
     alerts = repo.list_alerts(limit=args.limit)
 
@@ -192,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         repo = build_repository(args.memory, config)
+        if args.command != "seed" and isinstance(repo, InMemoryRepository):
+            seed_database(repo)
         auth_service = AuthService(repo)
         rx_service = PrescriptionService(
             repo,
@@ -221,6 +222,10 @@ def main(argv: list[str] | None = None) -> int:
     except (MedGaurdError, ValueError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
+
+    except KeyboardInterrupt:
+        print("\nCancelled by user.", file=sys.stderr)
+        return 130
 
     finally:
         if repo is not None:

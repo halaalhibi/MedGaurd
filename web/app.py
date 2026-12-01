@@ -94,6 +94,18 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
             alerts=alerts,
         )
 
+    @app.get("/medications")
+    def medications_page():
+        """Render the pharmacy shelf listing all medications and safe dose limits."""
+        user = _current_user()
+        if user is None:
+            return redirect(url_for("login_page"))
+        return render_template(
+            "medications.html",
+            user=user,
+            medications=repo.list_medications(),
+        )
+
     @app.post("/patients")
     def add_patient():
         """Create a new patient record from form input via PrescriptionService."""
