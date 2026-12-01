@@ -963,3 +963,9 @@ code { background: var(--field); padding: 1px 6px; border-radius: 6px; font-size
   h1 { font-size: 28px; }
   .search { min-width: 0; flex: 1; }
 }
+/* Add-patient dialog: condition checkboxes */
+.condition-picks { border: 0; padding: 0; margin: 0; display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px 16px; }
+.condition-picks legend { padding: 0; margin-bottom: 6px; }
+.condition-picks .field__hint { flex-basis: 100%; }
+.condition-pick { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; cursor: pointer; }
+.condition-pick input { width: 16px; height: 16px; accent-color: var(--lavender); }
