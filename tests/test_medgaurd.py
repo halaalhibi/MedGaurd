@@ -1,8 +1,4 @@
-"""Automated test suite for MedGaurd.
-
-Verifies domain rules, decision policies, repository behavior, formatting,
-Flask routes, and CLI robustness against invalid inputs using InMemoryRepository.
-"""
+"""Tests for the MedGaurd app."""
 
 from io import StringIO
 
@@ -14,66 +10,157 @@ from database.seed import seed_database
 from domain.alerts import write_safety_receipt
 from domain.models import (
     AuthorizationError,
+    Conflict,
+    PrescriptionDecision,
     PrescriptionRequest,
     SafetyReport,
     ValidationError,
 )
+from domain.rules import DosageRule
 from services.auth_service import AuthService
-from services.formatter import format_display
 from services.prescription_service import PrescriptionService
 from web.app import create_app
 
 
-def test_prescription_request_rejects_negative_dose() -> None:
-    """Ensure PrescriptionRequest raises ValidationError on zero or negative doses."""
-    pass
+def make_repo():
+    """Make a small sample database for the tests."""
+    repo = InMemoryRepository()
+    seed_database(repo)
+    return repo
 
 
-def test_prescription_request_rejects_invalid_date_format() -> None:
-    """Ensure PrescriptionRequest rejects non-YYYY-MM-DD or impossible calendar dates."""
-    pass
+def test_prescription_rejects_negative_dose():
+    with pytest.raises(ValidationError):
+        PrescriptionRequest("P1", "IBUPROFEN", -1, 1)
 
 
-def test_dosage_rule_blocks_overdose() -> None:
-    """Ensure DosageRule flags doses exceeding single-dose or daily maximum limits."""
-    pass
+def test_prescription_rejects_bad_date():
+    with pytest.raises(ValidationError):
+        PrescriptionRequest("P1", "IBUPROFEN", 200, 1, "2026-02-30")
 
 
-def test_drug_interaction_blocks_warfarin_with_ibuprofen() -> None:
-    """Ensure multi-hop ingredient interaction blocks Ibuprofen and suggests Paracetamol."""
-    pass
+def test_dosage_rule_catches_a_dose_that_is_too_high():
+    repo = make_repo()
+    request = PrescriptionRequest("P1", "IBUPROFEN", 900, 1)
+    medication = repo.get_medication("IBUPROFEN")
+
+    report = DosageRule().evaluate(request, medication, repo)
+
+    assert report.highest_severity == "SEVERE"
 
 
-def test_allergy_rule_blocks_penicillin_patient() -> None:
-    """Ensure AllergyConditionRule blocks Amoxicillin for a Penicillin-allergic patient."""
-    pass
+def test_ibuprofen_is_blocked_for_patient_taking_warfarin():
+    repo = make_repo()
+    doctor = AuthService(repo).require_user("dr_sara")
+
+    result = PrescriptionService(repo).prescribe(
+        PrescriptionRequest("P1", "IBUPROFEN", 400, 2),
+        doctor,
+    )
+
+    assert result.status == "BLOCKED"
+    assert "PARACETAMOL" in [med.code for med in result.alternatives]
 
 
-def test_doctor_cannot_override_moderate_conflict() -> None:
-    """Ensure a DOCTOR attempting pharmacist_override_policy raises AuthorizationError."""
-    pass
+def test_amoxicillin_is_blocked_for_patient_with_penicillin_allergy():
+    repo = make_repo()
+    doctor = AuthService(repo).require_user("dr_sara")
+
+    result = PrescriptionService(repo).prescribe(
+        PrescriptionRequest("P1", "AMOXICILLIN", 500, 2),
+        doctor,
+    )
+
+    assert result.status == "BLOCKED"
 
 
-def test_pharmacist_can_override_moderate_conflict_with_reason() -> None:
-    """Ensure a PHARMACIST with a non-empty reason can override a MODERATE conflict."""
-    pass
+def test_doctor_cannot_override_a_warning():
+    repo = make_repo()
+    doctor = AuthService(repo).require_user("dr_sara")
+
+    with pytest.raises(AuthorizationError):
+        PrescriptionService(repo).prescribe(
+            PrescriptionRequest("P1", "OMEPRAZOLE", 20, 1),
+            doctor,
+            policy_name="override",
+            override_reason="I checked this.",
+        )
 
 
-def test_safety_report_addition_combines_conflicts() -> None:
-    """Ensure SafetyReport.__add__ merges conflicts without mutating originals."""
-    pass
+def test_pharmacist_can_override_a_warning_with_a_reason():
+    repo = make_repo()
+    pharmacist = AuthService(repo).require_user("pharm_ali")
+
+    result = PrescriptionService(repo).prescribe(
+        PrescriptionRequest("P3", "IBUPROFEN", 400, 1),
+        pharmacist,
+        policy_name="override",
+        override_reason="I checked the interaction.",
+    )
+
+    assert result.status == "OVERRIDDEN"
 
 
-def test_receipt_writer_supports_string_io() -> None:
-    """Ensure write_safety_receipt writes cleanly to an in-memory StringIO stream."""
-    pass
+def test_adding_safety_reports_keeps_both_warnings():
+    first = SafetyReport([Conflict("Rule1", "LOW", "First warning")])
+    second = SafetyReport([Conflict("Rule2", "SEVERE", "Second warning")])
+
+    result = first + second
+
+    assert len(result.conflicts) == 2
+    assert result.highest_severity == "SEVERE"
 
 
-def test_flask_login_and_patient_graph_endpoint() -> None:
-    """Ensure Flask authentication and /api/patients/<id>/graph return expected responses."""
-    pass
+def test_receipt_can_be_written_to_string_io():
+    decision = PrescriptionDecision(
+        prescription_id="RX-TEST",
+        patient_id="P1",
+        med_code="IBUPROFEN",
+        status="BLOCKED",
+        report=SafetyReport(
+            [Conflict("DrugInteractionRule", "SEVERE", "Bleeding risk")]
+        ),
+    )
+    receipt = StringIO()
+
+    write_safety_receipt(receipt, decision)
+
+    assert "RX-TEST" in receipt.getvalue()
+    assert "Bleeding risk" in receipt.getvalue()
 
 
-def test_cli_handles_bad_inputs_without_traceback() -> None:
-    """Ensure cli.py returns non-zero exit codes cleanly on invalid doses, dates, or IDs."""
-    pass
+def test_login_and_patient_graph_work():
+    repo = make_repo()
+    app = create_app(repo, "test-secret")
+    app.config["TESTING"] = True
+    client = app.test_client()
+
+    client.post(
+        "/login",
+        data={"username": "dr_sara", "password": "doctor123"},
+    )
+    response = client.get("/api/patients/P1/graph")
+
+    assert response.status_code == 200
+    assert "P1" in str(response.get_json())
+
+
+def test_cli_shows_a_message_for_bad_dose(capsys, monkeypatch):
+    repo = make_repo()
+    monkeypatch.setattr("cli.build_repository", lambda use_memory, config: repo)
+
+    result = cli_main(
+        [
+            "--memory",
+            "prescribe",
+            "--user", "dr_sara",
+            "--patient", "P1",
+            "--med", "IBUPROFEN",
+            "--dose", "0",
+        ]
+    )
+    output = capsys.readouterr()
+    message = output.out + output.err
+    assert result != 0
+    assert "Dose must be greater than 0 mg." in message
+    assert "Traceback" not in message

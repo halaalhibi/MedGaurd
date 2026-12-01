@@ -4,6 +4,8 @@ Provides argument-parsed commands for seeding data, inspecting patients,
 evaluating prescriptions, viewing safety alerts, and launching the Flask Web UI.
 """
 
+"""Commands for running MedGaurd from the terminal."""
+
 import argparse
 import sys
 from pathlib import Path
@@ -16,29 +18,98 @@ from database.seed import seed_database
 from domain.alerts import ConsoleAlert, LogFileAlert, write_safety_receipt
 from domain.models import MedGaurdError, PrescriptionRequest
 from services.auth_service import AuthService
-from services.formatter import format_display
 from services.prescription_service import PrescriptionService
 from web.app import create_app
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build and return the top-level argparse CLI parser with all subcommands."""
-    pass
+def build_parser():
+    """Set up the commands and options the CLI accepts."""
+    parser = argparse.ArgumentParser(description="MedGaurd")
+    parser.add_argument("--memory", action="store_true")
+
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    commands.add_parser("seed")
+
+    patient = commands.add_parser("patient")
+    patient.add_argument("patient_id")
+    patient.add_argument("--user", default="dr_sara")
+
+    prescribe = commands.add_parser("prescribe")
+    prescribe.add_argument("--user", required=True)
+    prescribe.add_argument("--patient", required=True)
+    prescribe.add_argument("--med", required=True)
+    prescribe.add_argument("--dose", required=True, type=float)
+    prescribe.add_argument("--freq", type=int, default=1)
+    prescribe.add_argument("--date", dest="prescribed_on")
+    prescribe.add_argument("--policy", default="strict")
+    prescribe.add_argument("--override-reason", default="")
+    prescribe.add_argument("--receipt")
+
+    alerts = commands.add_parser("alerts")
+    alerts.add_argument("--limit", type=int, default=10)
+
+    serve = commands.add_parser("serve")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=5000)
+    serve.add_argument("--debug", action="store_true")
+
+    return parser
 
 
-def build_repository(use_memory: bool, config: AppConfig) -> PrescriptionRepository:
-    """Instantiate either InMemoryRepository or Neo4jRepository based on flags and config."""
-    pass
+def build_repository(use_memory: bool, config: AppConfig):
+    """Choose the memory database or Neo4j."""
+    if use_memory or config.storage_backend == "memory":
+        return InMemoryRepository()
+
+    return Neo4jRepository(
+        config.neo4j_uri,
+        config.neo4j_user,
+        config.neo4j_password,
+        config.neo4j_database,
+    )
 
 
 def handle_seed(repo: PrescriptionRepository) -> int:
-    """Initialize database constraints and load starter clinical and user data."""
-    pass
+    """Add the sample users, patients, and medication data."""
+    results = seed_database(repo)
+
+    print("Sample data is ready:")
+    for name, number in results.items():
+        print(f"{name.replace('_', ' ').title()}: {number}")
+
+    return 0
 
 
-def handle_patient(service: PrescriptionService, args: argparse.Namespace) -> int:
-    """Display a patient's profile, conditions, and active prescriptions."""
-    pass
+def handle_patient(
+    auth_service: AuthService,
+    rx_service: PrescriptionService,
+    args: argparse.Namespace,
+) -> int:
+    """Show a patient's details and prescriptions."""
+    user = auth_service.require_user(args.user)
+    info = rx_service.get_patient_overview(args.patient_id, user)
+    patient = info["patient"]
+
+    print(f"{patient.name} ({patient.id})")
+    print(f"Age: {patient.age}")
+    print(f"Weight: {patient.weight_kg} kg")
+
+    print("\nConditions:")
+    if info["conditions"]:
+        for condition in info["conditions"]:
+            print(f"- {condition.name}")
+    else:
+        print("- None")
+
+    print("\nPrescriptions:")
+    if info["prescriptions"]:
+        for item in info["prescriptions"]:
+            print(f"- {item['med_name']}: {item['status']}")
+    else:
+        print("- None")
+
+    return 0
 
 
 def handle_prescribe(
@@ -46,13 +117,59 @@ def handle_prescribe(
     rx_service: PrescriptionService,
     args: argparse.Namespace,
 ) -> int:
-    """Evaluate and persist a prescription, print the decision, and optionally write a receipt."""
-    pass
+    """Check a prescription and show the result."""
+    user = auth_service.require_user(args.user)
+
+    request = PrescriptionRequest(
+        patient_id=args.patient,
+        med_code=args.med,
+        dose_mg=args.dose,
+        frequency_per_day=args.freq,
+        prescribed_on=args.prescribed_on,
+    )
+
+    result = rx_service.prescribe(
+        request,
+        user,
+        policy_name=args.policy,
+        override_reason=args.override_reason,
+    )
+
+    print(f"Prescription status: {result.status}")
+    print(f"Patient: {result.patient_id}")
+    print(f"Medication: {result.med_code}")
+
+    for conflict in result.report.conflicts:
+        print(f"[{conflict.severity}] {conflict.message}")
+
+    if result.alternatives:
+        print("Other options:")
+        for med in result.alternatives:
+            print(f"- {med.name}")
+
+    if args.receipt:
+        with Path(args.receipt).open("w", encoding="utf-8") as file:
+            write_safety_receipt(file, result)
+        print(f"Receipt saved to {args.receipt}")
+
+    return 0
 
 
 def handle_alerts(repo: PrescriptionRepository, args: argparse.Namespace) -> int:
-    """Print the most recent safety alerts stored in the repository."""
-    pass
+    """Show recent safety alerts."""
+    if args.limit < 0:
+        raise ValueError("The alert limit cannot be negative.")
+
+    alerts = repo.list_alerts(limit=args.limit)
+
+    if not alerts:
+        print("There are no alerts.")
+        return 0
+
+    for alert in alerts:
+        print(f"[{alert.severity}] {alert.message}")
+
+    return 0
 
 
 def handle_serve(
@@ -60,13 +177,54 @@ def handle_serve(
     config: AppConfig,
     args: argparse.Namespace,
 ) -> int:
-    """Start the Flask web server bound to the configured repository."""
-    pass
+    """Start the web app."""
+    app = create_app(repo, config.flask_secret_key)
+    app.run(host=args.host, port=args.port, debug=args.debug)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments, dispatch to the selected handler, and handle errors cleanly."""
-    pass
+    """Run the command and show a helpful message if something goes wrong."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    config = load_config()
+    repo = None
+
+    try:
+        repo = build_repository(args.memory, config)
+        auth_service = AuthService(repo)
+        rx_service = PrescriptionService(
+            repo,
+            alert_channels=[
+                ConsoleAlert(),
+                LogFileAlert(Path(config.alert_log_path), Path.cwd()),
+            ],
+        )
+
+        if args.command == "seed":
+            return handle_seed(repo)
+
+        if args.command == "patient":
+            return handle_patient(auth_service, rx_service, args)
+
+        if args.command == "prescribe":
+            return handle_prescribe(auth_service, rx_service, args)
+
+        if args.command == "alerts":
+            return handle_alerts(repo, args)
+
+        if args.command == "serve":
+            return handle_serve(repo, config, args)
+
+        return 0
+
+    except (MedGaurdError, ValueError, OSError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 2
+
+    finally:
+        if repo is not None:
+            repo.close()
 
 
 if __name__ == "__main__":
