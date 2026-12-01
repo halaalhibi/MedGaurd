@@ -1,0 +1,39 @@
+{# Friendly error page shown instead of Flask's default error screen.
+
+   Use from app.py, e.g. in @app.errorhandler(...) or after catching a domain error:
+     return render_template("error.html", code=404,
+                            title="Patient not found",
+                            message="There is no patient with this ID."), 404
+   Context (all optional):
+     code         -> HTTP status code (404, 403, 400, 500, ...)
+     title        -> short heading
+     message      -> one-line explanation for the user
+     user / current_user -> domain.models.User if someone is logged in (shows the sidebar) #}
+{% extends "base.html" %}
+{% import "_components.html" as ui %}
+
+{% set code = code if code is defined and code else 500 %}
+{% set defaults = {
+  400: ('Something is not right', 'Some of the information sent was not valid. Please check it and try again.'),
+  403: ('No access', 'You do not have access to this page.'),
+  404: ('Page not found', 'This page does not exist, or it may have been moved.'),
+  500: ('Something went wrong', 'An unexpected problem happened. Please try again in a moment.'),
+} %}
+{% set fallback = defaults.get(code, defaults[500]) %}
+
+{% block title %}{{ (title if title is defined and title else fallback[0])|truncate(60, true) }} — MedGaurd{% endblock %}
+
+{% block content %}
+{% set me = current_user if current_user is defined and current_user else (user if user is defined and user else none) %}
+<section class="card error-page" role="alert">
+  <div class="error-page__pill">{{ ui.pill('tablet', 'lg', 'sad') }}</div>
+  <div class="error-page__code">{{ code }}</div>
+  <h1 class="error-page__title">{{ (title if title is defined and title else fallback[0])|truncate(80, true) }}</h1>
+  <p class="error-page__message">{{ (message if message is defined and message else fallback[1])|truncate(300, true) }}</p>
+  {% if me %}
+  <a class="btn" href="{{ url_for('dashboard') }}">Back to dashboard</a>
+  {% else %}
+  <a class="btn" href="{{ url_for('login_page') }}">Go to sign in</a>
+  {% endif %}
+</section>
+{% endblock %}

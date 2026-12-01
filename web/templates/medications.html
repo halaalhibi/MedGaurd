@@ -1,0 +1,94 @@
+{# Medicines page ("pharmacy shelf"): every medication in the graph with its class and safe dose limits.
+
+   Route expected in app.py:  GET /medications  -> endpoint name "medications_page"
+   Context:
+     user / current_user -> domain.models.User (logged-in clinician)
+     medications  -> list[domain.models.Medication]
+                     (code, name, therapeutic_class, min_dose_mg, max_dose_mg, daily_max_mg)
+                     e.g. repo.list_medications() #}
+{% extends "base.html" %}
+{% import "_components.html" as ui %}
+{% block title %}Medicines — MedGaurd{% endblock %}
+
+{% block content %}
+{% set me = current_user if current_user is defined and current_user else (user if user is defined and user else none) %}
+{% set medications = medications or [] %}
+{% set classes = medications|map(attribute='therapeutic_class')|unique|sort|list %}
+
+<div class="page-head">
+  <div>
+    <div class="eyebrow">Pharmacy shelf</div>
+    <h1>Medicines <strong>({{ medications|length }})</strong></h1>
+  </div>
+  <label class="search">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <span class="sr-only">Search medicines</span>
+    <input type="search" id="med-search" placeholder="Search by name" maxlength="80">
+  </label>
+</div>
+
+{% if medications %}
+<div class="class-filter" role="group" aria-label="Filter by class">
+  <button type="button" class="is-active" data-class="">All</button>
+  {% for cls in classes %}
+  <button type="button" data-class="{{ cls|lower }}">{{ ui.pill(cls, 'sm') }}{{ cls|truncate(30, true) }}</button>
+  {% endfor %}
+</div>
+
+<div class="med-grid" id="med-grid">
+  {% for m in medications %}
+  <article class="med-card" data-name="{{ m.name|lower }}" data-class="{{ (m.therapeutic_class or '')|lower }}" style="animation-delay: {{ [loop.index0, 12]|min * 40 }}ms;">
+    <div class="med-card__top">
+      {{ ui.pill(m.therapeutic_class, 'md', 'happy') }}
+      <div style="min-width: 0;">
+        <div class="med-card__name">{{ m.name|truncate(40, true) }}</div>
+        <div class="med-card__class">{{ m.therapeutic_class|truncate(40, true) }}</div>
+      </div>
+    </div>
+    <div class="med-card__doses">
+      <div class="med-card__dose">Min per dose<strong>{{ m.min_dose_mg }} mg</strong></div>
+      <div class="med-card__dose">Max per dose<strong>{{ m.max_dose_mg }} mg</strong></div>
+      <div class="med-card__dose med-card__dose--wide">Max per day<strong>{{ m.daily_max_mg }} mg</strong></div>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+<p class="empty" id="med-none" hidden>No medicine matches your search.</p>
+{% else %}
+<p class="empty">No medicines in the database yet. Run <code>python cli.py seed</code>.</p>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var search = document.getElementById("med-search");
+    var grid = document.getElementById("med-grid");
+    var none = document.getElementById("med-none");
+    var activeClass = "";
+    if (!grid) return;
+
+    function apply() {
+      var q = (search.value || "").trim().toLowerCase();
+      var shown = 0;
+      grid.querySelectorAll(".med-card").forEach(function (card) {
+        var ok = card.getAttribute("data-name").indexOf(q) !== -1 &&
+                 (!activeClass || card.getAttribute("data-class") === activeClass);
+        card.hidden = !ok;
+        if (ok) shown++;
+      });
+      none.hidden = shown !== 0;
+    }
+
+    search.addEventListener("input", apply);
+    document.querySelectorAll(".class-filter button").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        document.querySelectorAll(".class-filter button").forEach(function (b) { b.classList.remove("is-active"); });
+        btn.classList.add("is-active");
+        activeClass = btn.getAttribute("data-class");
+        apply();
+      });
+    });
+  })();
+</script>
+{% endblock %}

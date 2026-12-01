@@ -1,6 +1,210 @@
-{# Main clinician dashboard: patient directory, recent safety alerts, and add-patient form. #}
+{# Main clinician dashboard: patient directory, recent safety alerts, and add-patient form.
+
+   Context:
+     user         -> domain.models.User (logged-in clinician)  [current_user also accepted]
+     patient_rows -> list of {"patient": Patient, "conditions": list[Condition]}
+                     for the patients this clinician manages  [a plain `patients` list also accepted]
+     alerts       -> list[domain.models.SafetyAlert]   (id, severity, message, created_at, channel)
+
+   The add-patient form (opens in a pop-up) posts to url_for('add_patient') with fields:
+     patient_id, name, age, weight_kg, condition_codes (sent as one value per code, e.g. PENICILLIN_ALLERGY) #}
 {% extends "base.html" %}
 {% block title %}Dashboard — MedGaurd{% endblock %}
+
 {% block content %}
-  {# Patient list, safety alerts table, and new-patient form go here #}
+{% set me = current_user if current_user is defined and current_user else (user if user is defined and user else none) %}
+{% if patient_rows is defined and patient_rows %}
+  {% set rows = patient_rows %}
+{% else %}
+  {% set rows = [] %}
+  {% for p in (patients if patients is defined and patients else []) %}{% set _ = rows.append({'patient': p, 'conditions': []}) %}{% endfor %}
+{% endif %}
+{% set patients = rows|map(attribute='patient')|list %}
+{% set alerts = alerts or [] %}
+{% set total_alerts = alerts|length %}
+{% set severe = alerts|selectattr('severity', 'equalto', 'SEVERE')|list|length %}
+
+<div class="page-head">
+  <div>
+    <div class="eyebrow">Clinician dashboard</div>
+    <h1>Welcome, <strong>{{ (me.full_name if me else 'Doctor')|truncate(40, true) }}</strong></h1>
+  </div>
+  <div class="row" style="gap: 10px;">
+    <label class="search">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <span class="sr-only">Search patients</span>
+      <input type="search" id="patient-search" placeholder="Search patients by name or ID" maxlength="80">
+    </label>
+    <button class="btn" type="button" data-open-dialog="add-patient-dialog">+ New patient</button>
+  </div>
+</div>
+
+<div class="stats">
+  <div class="stat">
+    <div class="stat__label">Patients</div>
+    <div class="stat__value" data-count="{{ patients|length }}">{{ patients|length }}</div>
+    <div class="stat__hint">Under your care</div>
+  </div>
+  <div class="stat">
+    <div class="stat__label">Safety alerts</div>
+    <div class="stat__value" data-count="{{ total_alerts }}">{{ total_alerts }}</div>
+    <div class="stat__hint">Latest saved alerts</div>
+  </div>
+  <div class="stat stat--danger">
+    <div class="stat__label">Severe alerts</div>
+    <div class="stat__value" data-count="{{ severe }}">{{ severe }}</div>
+    <div class="stat__hint">Marked SEVERE</div>
+  </div>
+</div>
+
+<div class="row">
+  <section class="card col--wide" id="patients">
+    <div class="card__head">
+      <h2>Patients</h2>
+      <span class="muted small">{{ patients|length }} total</span>
+    </div>
+    {% if patients %}
+    <div class="table-wrap">
+      <table class="table" id="patient-table">
+        <thead>
+          <tr><th>Patient</th><th>Age</th><th>Weight</th><th>Conditions</th><th><span class="sr-only">Open</span></th></tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          {% set p = row.patient %}
+          <tr data-search="{{ (p.name ~ ' ' ~ p.id)|lower }}">
+            <td>
+              <a class="person" href="{{ url_for('patient_detail', patient_id=p.id) }}">
+                <span class="avatar avatar--sm" aria-hidden="true">{{ p.name[:2] }}</span>
+                <span><span class="person__name">{{ p.name|truncate(60, true) }}</span><span class="person__id">{{ p.id|truncate(20, true) }}</span></span>
+              </a>
+            </td>
+            <td>{{ p.age }}</td>
+            <td>{{ p.weight_kg }} kg</td>
+            <td>
+              {% for c in (row.conditions or [])[:3] %}<span class="chip {{ 'chip--allergy' if c.kind == 'allergy' else 'chip--disease' }}" style="font-size: 12px; padding: 4px 9px;">{{ c.name|truncate(24, true) }}</span> {% else %}<span class="muted small">—</span>{% endfor %}
+            </td>
+            <td style="text-align: right;"><a class="btn btn--small btn--ghost" href="{{ url_for('patient_detail', patient_id=p.id) }}">Open chart</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="empty" id="no-match" hidden>No patient matches your search.</p>
+    {% else %}
+    <p class="empty">No patients yet. Add the first one with <strong>+ New patient</strong>, or run <code>python cli.py seed</code>.</p>
+    {% endif %}
+  </section>
+
+  <section class="card col--narrow" id="alerts">
+    <div class="card__head">
+      <h2>Safety alerts</h2>
+    </div>
+    {% if alerts %}
+    <div class="alert-list">
+      {% for a in alerts %}
+      <div class="alert-item">
+        <div class="alert-item__top">
+          <span class="badge badge--{{ (a.severity or 'none')|lower }}">{{ a.severity }}</span>
+          <span class="alert-item__meta">{{ (a.created_at or '')|replace('T', ' ')|truncate(16, true, '') }}</span>
+        </div>
+        <div class="alert-item__msg">{{ a.message|truncate(200, true) }}</div>
+        {% if a.channel %}<div class="alert-item__meta">via {{ a.channel }}</div>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="empty">No safety alerts. All recent prescriptions were safe.</p>
+    {% endif %}
+  </section>
+</div>
+
+<dialog class="dialog" id="add-patient-dialog" aria-labelledby="add-patient-title">
+  <div class="dialog__body">
+    <div class="dialog__head">
+      <h2 id="add-patient-title">Add a patient</h2>
+      <button class="icon-button" type="button" data-close-dialog aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <form class="form" method="post" action="{{ url_for('add_patient') }}" data-loading="Saving…">
+{% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <div class="form-2">
+        <label class="field">Patient ID
+          <input class="input" name="patient_id" placeholder="P10" required maxlength="20" pattern="[A-Za-z0-9_-]{1,20}" title="Letters, numbers, - or _ (max 20)">
+        </label>
+        <label class="field">Full name
+          <input class="input" name="name" placeholder="Name Surname" required maxlength="80">
+        </label>
+        <label class="field">Age
+          <input class="input" type="number" name="age" min="0" max="130" step="1" required>
+        </label>
+        <label class="field">Weight (kg)
+          <input class="input" type="number" name="weight_kg" min="0.5" max="500" step="0.1" required>
+        </label>
+      </div>
+      <label class="field">Conditions &amp; allergies
+        <input class="input" id="condition-codes-text" placeholder="PENICILLIN_ALLERGY, ASTHMA" maxlength="300" pattern="[A-Za-z0-9_, -]*" title="Condition codes separated by commas">
+        <span class="field__hint">Condition codes, separated by commas, e.g. PENICILLIN_ALLERGY, NSAID_ALLERGY, STOMACH_ULCER, ASTHMA. Leave empty if none.</span>
+      </label>
+      <button class="btn btn--block" type="submit">Save patient</button>
+    </form>
+  </div>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var input = document.getElementById("patient-search");
+    var table = document.getElementById("patient-table");
+    var noMatch = document.getElementById("no-match");
+    if (input && table) {
+      input.addEventListener("input", function () {
+        var q = input.value.trim().toLowerCase();
+        var shown = 0;
+        table.querySelectorAll("tbody tr").forEach(function (row) {
+          var hit = row.getAttribute("data-search").indexOf(q) !== -1;
+          row.hidden = !hit;
+          if (hit) shown++;
+        });
+        if (noMatch) noMatch.hidden = shown !== 0;
+      });
+    }
+
+    var dialog = document.getElementById("add-patient-dialog");
+    function openDialog() {
+      if (dialog && typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+    }
+    document.querySelectorAll("[data-open-dialog]").forEach(function (b) { b.addEventListener("click", openDialog); });
+    document.querySelectorAll("[data-close-dialog]").forEach(function (b) {
+      b.addEventListener("click", function () { dialog.close(); });
+    });
+    if (dialog) {
+      dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });
+    }
+    /* app.py reads request.form.getlist("condition_codes"): send one value per code */
+    var addForm = dialog ? dialog.querySelector("form") : null;
+    var codesText = document.getElementById("condition-codes-text");
+    if (addForm && codesText) {
+      addForm.addEventListener("submit", function () {
+        addForm.querySelectorAll("input[data-generated-code]").forEach(function (el) { el.remove(); });
+        codesText.value.split(",").forEach(function (raw) {
+          var code = raw.trim().toUpperCase().replace(/[\s-]+/g, "_");
+          if (!code) return;
+          var hidden = document.createElement("input");
+          hidden.type = "hidden";
+          hidden.name = "condition_codes";
+          hidden.value = code;
+          hidden.setAttribute("data-generated-code", "");
+          addForm.appendChild(hidden);
+        });
+      });
+    }
+
+    function checkHash() { if (location.hash === "#add-patient") openDialog(); }
+    window.addEventListener("hashchange", checkHash);
+    checkHash();
+  })();
+</script>
 {% endblock %}

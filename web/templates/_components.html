@@ -1,0 +1,107 @@
+{# Reusable medicine-themed UI pieces for MedGaurd (Jinja macros, no page of its own).
+   Import with:  {% import "_components.html" as ui %}
+
+   The pill shape and colour are picked from the medication's therapeutic class,
+   so every medicine of the same class always looks the same. #}
+
+{% set PILL_COLOURS = ['#B4A1B7', '#A9D39C', '#A6BEE3', '#EDC77A', '#C9C5D8'] %}
+
+{% macro pill_style(cls) -%}
+  {%- set key = (cls or 'medicine')|lower -%}
+  {%- set ns = namespace(sum=0) -%}
+  {%- for ch in key %}{% set ns.sum = ns.sum + 'abcdefghijklmnopqrstuvwxyz'.find(ch) + 2 %}{% endfor -%}
+  {%- set colour = PILL_COLOURS[ns.sum % PILL_COLOURS|length] -%}
+  {%- set shape = 'tablet' if (ns.sum // 5) is even else 'capsule' -%}
+  {{- shape }}|{{ colour -}}
+{%- endmacro %}
+
+{# Small pill icon. size: "sm" | "md" | "lg". mood: none | "happy" | "sad" #}
+{% macro pill(cls, size='md', mood=none) -%}
+  {%- set parts = pill_style(cls).split('|') -%}
+  {%- set shape, colour = parts[0], parts[1] -%}
+  <span class="pill pill--{{ shape }} pill--{{ size }}" style="--pill: {{ colour }};" aria-hidden="true">
+    {%- if shape == 'capsule' %}<span class="pill__half"></span><span class="pill__half pill__half--light"></span>{% else %}<span class="pill__score"></span>{% endif -%}
+    {%- if mood and size == 'lg' %}{{ face(mood) }}{% endif -%}
+  </span>
+{%- endmacro %}
+
+{% macro face(mood='happy') -%}
+  <span class="face face--{{ mood }}"><span class="face__eye"></span><span class="face__eye"></span><span class="face__mouth"></span>{% if mood == 'sad' %}<span class="face__drop"></span>{% else %}<span class="face__cheek"></span><span class="face__cheek face__cheek--r"></span>{% endif %}</span>
+{%- endmacro %}
+
+{# Hospital-style wristband: red for an allergy, green for a condition (disease) #}
+{% macro wristband(text, kind='allergy') -%}
+  <span class="wristband wristband--{{ 'condition' if kind == 'disease' else 'allergy' }}"><span class="wristband__strap"></span><span class="wristband__band"><span class="wristband__dot"></span>{{ text }}<span class="wristband__dot"></span></span><span class="wristband__clasp"></span></span>
+{%- endmacro %}
+
+{# Smiley medicine bottle for the medicine cabinet: one bottle per current medicine.
+   The pills inside, and the pill that hops out, are animation only:
+   the project does not track which pills a patient has taken. #}
+{% macro bottle(name, detail, cls, freq=1) -%}
+  {%- set colour = pill_style(cls).split('|')[1] -%}
+  <div class="bottle" style="--cap: {{ colour }};">
+    <div class="bottle__cap" aria-hidden="true"></div>
+    <div class="bottle__body">
+      <div class="bottle__label">
+        {{ face('happy') }}
+        <div class="bottle__name">{{ name|truncate(18, true) }}</div>
+        <div class="bottle__detail">{{ detail }}</div>
+      </div>
+      <div class="bottle__pills" aria-hidden="true">
+        {% for i in range(6) %}<span class="bottle__pill"></span>{% endfor %}<span class="bottle__pill bottle__pill--hop"></span>
+      </div>
+    </div>
+  </div>
+{%- endmacro %}
+
+{# Cute clash illustration for one conflict.
+   rule_name decides the picture: interaction = two pills, allergy = pill + wristband,
+   duplicate ingredient = twin pills, dosage = one worried pill. #}
+{% macro clash(conflict, new_label, other_label, new_cls='tablet', other_cls='capsule', other_kind='') -%}
+  {%- set rule = (conflict.rule_name or '')|lower -%}
+  <div class="clash">
+    <div class="clash__item">
+      {{ pill(new_cls, 'lg', 'sad') }}
+      <span class="clash__name">{{ new_label|truncate(24, true) }}</span>
+      <span class="clash__role">new</span>
+    </div>
+    {% if 'dos' not in rule %}
+    <div class="clash__bonk" aria-hidden="true">
+      <svg width="54" height="54" viewBox="0 0 64 64"><path d="M32 4l6 14 15-6-7 14 14 6-14 6 7 14-15-6-6 14-6-14-15 6 7-14-14-6 14-6-7-14 15 6z" fill="var(--bad-bg)" stroke="var(--bad-mid)" stroke-width="2" stroke-linejoin="round"/><path d="M26 26l12 12M38 26L26 38" stroke="var(--bad-fg)" stroke-width="4" stroke-linecap="round"/></svg>
+    </div>
+    <div class="clash__item">
+      {% if 'allerg' in rule or 'condition' in rule %}
+        {{ wristband(other_label|truncate(20, true), other_kind or 'allergy') }}
+        <span class="clash__role">{% if other_kind == 'allergy' %}patient's allergy{% elif other_kind %}patient's condition{% else %}patient's allergy / condition{% endif %}</span>
+      {% elif 'duplicate' in rule %}
+        {{ pill(other_cls, 'lg', 'sad') }}
+        <span class="clash__name">{{ other_label|truncate(24, true) }}</span>
+        <span class="clash__role">same ingredient</span>
+      {% else %}
+        {{ pill(other_cls, 'lg', 'sad') }}
+        <span class="clash__name">{{ other_label|truncate(24, true) }}</span>
+        <span class="clash__role">already taking</span>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+{%- endmacro %}
+
+{# MedGaurd logo mark: capsule with a check badge #}
+{% macro logo(size=40) -%}
+  <span class="logo" style="--logo: {{ size }}px;" aria-hidden="true"><span class="logo__capsule"><span></span><span></span></span><span class="logo__check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></span>
+{%- endmacro %}
+
+{# Capsule-opens loading overlay (shown while a form with data-capsule-loading submits) #}
+{% macro loading_overlay() -%}
+  <div class="capsule-loader" id="capsule-loader" hidden>
+    <div class="capsule-loader__box" role="status" aria-live="polite">
+      <div class="capsule-loader__pill" aria-hidden="true">
+        <span class="capsule-loader__l"></span><span class="capsule-loader__r"></span>
+        <span class="capsule-loader__dot capsule-loader__dot--1"></span><span class="capsule-loader__dot capsule-loader__dot--2"></span><span class="capsule-loader__dot capsule-loader__dot--3"></span>
+      </div>
+      <div class="capsule-loader__text" id="capsule-loader-text">Checking safety…</div>
+    </div>
+  </div>
+{%- endmacro %}
+
