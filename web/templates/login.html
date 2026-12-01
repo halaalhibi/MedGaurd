@@ -1,9 +1,13 @@
-{# Clinician login page (Doctor and Pharmacist authentication form).
+{# Clinician login and sign-up page (Doctor and Pharmacist accounts).
 
-   Posts to url_for('login_submit') with fields:
+   Login mode posts to url_for('login_submit') with fields:
      username, password
+   Register mode (mode="register") posts to url_for('register_submit') with fields:
+     username, full_name, role ("DOCTOR" | "PHARMACIST"), password, confirm_password
    Context (optional):
-     username -> value to refill the username field after a failed attempt. #}
+     mode     -> "register" to show the sign-up form, anything else shows login
+     username -> value to refill the username field after a failed login
+     form     -> dict to refill the sign-up form after a failed attempt #}
 {% extends "base.html" %}
 {% import "_components.html" as ui %}
 {% block title %}Sign in — MedGaurd{% endblock %}
@@ -36,6 +40,47 @@
 
   <section class="login__side">
     <div class="login__card">
+{% if mode == 'register' %}
+      {% set form = form or {} %}
+      <form class="form" method="post" action="{{ url_for('register_submit') }}" data-loading="Creating account…">
+{% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+        <div>
+          <h2>Create an account</h2>
+          <p class="muted small" style="margin: 6px 0 0;">For doctors and pharmacists</p>
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% for category, message in messages %}
+          <div class="flash flash--{{ category if category in ('error', 'success', 'warning', 'info') else 'info' }}" role="alert">{{ message }}</div>
+          {% endfor %}
+        {% endwith %}
+
+        <label class="field">Full name
+          <input class="input" type="text" name="full_name" value="{{ form.full_name or '' }}" maxlength="80" autocomplete="name" required autofocus>
+        </label>
+        <label class="field">Username
+          <input class="input" type="text" name="username" value="{{ form.username or '' }}" minlength="3" maxlength="30" pattern="[a-z0-9_.\-]{3,30}" title="3-30 lowercase letters, numbers, . _ or -" autocomplete="username" required>
+        </label>
+        <label class="field">Role
+          <select class="select" name="role" required>
+            <option value="DOCTOR" {% if (form.role or 'DOCTOR') == 'DOCTOR' %}selected{% endif %}>Doctor</option>
+            <option value="PHARMACIST" {% if form.role == 'PHARMACIST' %}selected{% endif %}>Pharmacist</option>
+          </select>
+        </label>
+        <div class="form-2">
+          <label class="field">Password
+            <input class="input" type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+          </label>
+          <label class="field">Confirm password
+            <input class="input" type="password" name="confirm_password" minlength="8" maxlength="128" autocomplete="new-password" required>
+          </label>
+        </div>
+        <span class="field__hint">At least 8 characters.</span>
+
+        <button class="btn btn--block" type="submit">Create account</button>
+        <p class="muted small" style="margin: 0; text-align: center;">Already have an account? <a href="{{ url_for('login_page') }}">Sign in</a></p>
+      </form>
+{% else %}
       <form class="form" method="post" action="{{ url_for('login_submit') }}" data-loading="Signing in…">
 {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
         <div>
@@ -57,8 +102,10 @@
         </label>
 
         <button class="btn btn--block" type="submit">Sign in</button>
+        <p class="muted small" style="margin: 0; text-align: center;">New here? <a href="/register">Create an account</a></p>
         <p class="disclaimer">Educational prototype — not intended for real medical guidance.</p>
       </form>
+{% endif %}
     </div>
   </section>
 </div>
