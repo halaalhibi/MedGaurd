@@ -4,6 +4,7 @@ Orchestrates safety rule evaluation, policy decisions, safe alternative
 lookup, transactional persistence, and alert dispatch for both Flask and CLI.
 """
 
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -131,6 +132,8 @@ class PrescriptionService:
 
         # 3. Decide the status with the chosen policy (strategy pattern)
         clean_reason = (override_reason or "").strip()
+        if len(clean_reason) > 500:
+            raise ValidationError("Override reason must be at most 500 characters.")
         policy = get_policy(policy_name)
         status = policy(report, user, clean_reason)
 
@@ -199,6 +202,10 @@ class PrescriptionService:
             raise ValidationError("Patient ID is required.")
         if not name:
             raise ValidationError("Patient name is required.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,20}", patient_id):
+            raise ValidationError("Patient ID must be 1-20 letters, numbers, '-' or '_'.")
+        if len(name) > 80:
+            raise ValidationError("Patient name must be at most 80 characters.")
 
         # Form values arrive as strings, so convert safely
         try:
