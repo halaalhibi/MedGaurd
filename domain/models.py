@@ -4,6 +4,7 @@ Defines all entities, value objects, encapsulated request validation,
 combinable safety reports, and domain-specific exceptions.
 """
 
+import math
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -141,6 +142,8 @@ class PrescriptionRequest:
             numeric_dose = float(dose_mg)
         except (TypeError, ValueError) as exc:
             raise ValidationError("Dose must be a valid number.") from exc
+        if math.isnan(numeric_dose) or math.isinf(numeric_dose):
+            raise ValidationError("Dose must be a real number of mg.")
         if numeric_dose <= 0:
             raise ValidationError("Dose must be greater than 0 mg.")
 
