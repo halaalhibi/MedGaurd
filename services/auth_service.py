@@ -13,18 +13,19 @@ from domain.models import AuthorizationError, User, ValidationError
 class AuthService:
     """Manages Doctor and Pharmacist authentication and registration."""
 
+    ALLOWED_ROLES = ("DOCTOR", "PHARMACIST")
+    MIN_PASSWORD_LEN = 8
+
     def __init__(self, repo: PrescriptionRepository) -> None:
         """Bind the service to a PrescriptionRepository."""
         self._repo = repo
 
     def authenticate(self, username: str, password: str) -> User:
         """Verify credentials and return the authenticated User, or raise AuthorizationError."""
-        clean_username = (username or "").strip()
-        user = self._repo.get_user(clean_username)
-
+        user = self._repo.get_user(self._clean(username))
+        # Same error for unknown user / wrong password (no user enumeration)
         if user is None or not check_password_hash(user.password_hash, password or ""):
-           raise AuthorizationError("Invalid username or password.")
-
+            raise AuthorizationError("Invalid username or password.")
         return user
 
     def register_user(
@@ -34,22 +35,23 @@ class AuthService:
         role: str,
         password: str,
     ) -> User:
-        """Create a new clinician account."""
-        username = username.strip()
-        full_name = full_name.strip()
-        role = role.strip().upper()
+        """Validate inputs, hash the password, and persist a new clinician account."""
+        username = self._clean(username)
+        full_name = (full_name or "").strip()
+        role = (role or "").strip().upper()
 
-        if username == "" or full_name == "":
-            raise ValidationError("Username and full name are required.")
-
-        if role not in ("DOCTOR", "PHARMACIST"):
-            raise ValidationError("Role must be DOCTOR or PHARMACIST.")
-
-        if len(password) < 8:
-            raise ValidationError("Password must be at least 8 characters.")
-
+        if not username:
+            raise ValidationError("Username is required.")
+        if not full_name:
+            raise ValidationError("Full name is required.")
+        if role not in self.ALLOWED_ROLES:
+            raise ValidationError(f"Role must be one of: {', '.join(self.ALLOWED_ROLES)}.")
+        if not password or len(password) < self.MIN_PASSWORD_LEN:
+            raise ValidationError(
+                f"Password must be at least {self.MIN_PASSWORD_LEN} characters."
+            )
         if self._repo.get_user(username) is not None:
-            raise ValidationError("That username is already taken.")
+            raise ValidationError("Username already exists.")
 
         user = User(
             username=username,
@@ -57,16 +59,16 @@ class AuthService:
             role=role,
             password_hash=generate_password_hash(password),
         )
-
         self._repo.create_user(user)
         return user
 
     def require_user(self, username: str) -> User:
         """Fetch an existing clinician by username or raise AuthorizationError."""
-        username = username.strip()
-        user = self._repo.get_user(username)
-
+        user = self._repo.get_user(self._clean(username))
         if user is None:
-           raise AuthorizationError("User not found.")
-
+            raise AuthorizationError("User not found.")
         return user
+
+    @staticmethod
+    def _clean(username: str) -> str:
+        return (username or "").strip().lower()

@@ -1,6 +1,65 @@
-{# Clinician login page (Doctor and Pharmacist authentication form). #}
+{# Clinician login page (Doctor and Pharmacist authentication form).
+
+   Posts to url_for('login_submit') with fields:
+     username, password
+   Context (optional):
+     username -> value to refill the username field after a failed attempt. #}
 {% extends "base.html" %}
-{% block title %}Login — MedGaurd{% endblock %}
-{% block content %}
-  {# Login form (username, password, submit) goes here #}
+{% import "_components.html" as ui %}
+{% block title %}Sign in — MedGaurd{% endblock %}
+
+{% block body %}
+<div class="login">
+  <section class="login__hero">
+    <div class="login__ring" aria-hidden="true"></div>
+    <div class="login__dot" aria-hidden="true"></div>
+    <span class="float-pill" style="right: 34%; top: 18%;">{{ ui.pill('tablet', 'md') }}</span>
+    <span class="float-pill float-pill--2" style="right: 8%; top: 30%;">{{ ui.pill('capsule', 'md') }}</span>
+    <span class="float-pill float-pill--3" style="right: 12%; bottom: 30%;">{{ ui.pill('analgesic', 'md') }}</span>
+
+    <div class="brand">
+      {{ ui.logo(44) }}
+      MedGaurd
+    </div>
+
+    <div>
+      <h1 class="login__title">Check twice.<br><strong>Prescribe once.</strong></h1>
+      <p class="login__lead">MedGaurd checks every prescription against the patient's medicines, allergies and conditions before it is saved.</p>
+    </div>
+
+    <div class="login__tags">
+      <span class="login__tag">Drug interactions</span>
+      <span class="login__tag">Allergies &amp; conditions</span>
+      <span class="login__tag">Dose limits</span>
+    </div>
+  </section>
+
+  <section class="login__side">
+    <div class="login__card">
+      <form class="form" method="post" action="{{ url_for('login_submit') }}" data-loading="Signing in…">
+{% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+        <div>
+          <h2>Welcome back</h2>
+          <p class="muted small" style="margin: 6px 0 0;">Sign in with your doctor or pharmacist account</p>
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% for category, message in messages %}
+          <div class="flash flash--{{ category if category in ('error', 'success', 'warning', 'info') else 'info' }}" role="alert">{{ message }}</div>
+          {% endfor %}
+        {% endwith %}
+
+        <label class="field">Username
+          <input class="input" type="text" name="username" value="{{ username or '' }}" maxlength="50" autocomplete="username" required autofocus>
+        </label>
+        <label class="field">Password
+          <input class="input" type="password" name="password" maxlength="128" autocomplete="current-password" required>
+        </label>
+
+        <button class="btn btn--block" type="submit">Sign in</button>
+        <p class="disclaimer">Educational prototype — not intended for real medical guidance.</p>
+      </form>
+    </div>
+  </section>
+</div>
 {% endblock %}

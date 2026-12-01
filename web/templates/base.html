@@ -1,16 +1,143 @@
 {# Base HTML layout shared across all MedGaurd pages.
-   Defines the navigation bar, flash message banners, and main content block. #}
+   Defines the navigation bar, flash message banners, and main content block.
+
+   Context (optional):
+     user / current_user -> domain.models.User of the logged-in clinician, or None.
+                      When present, the sidebar navigation is shown.
+   Flash categories understood: "error", "success", "warning", "info". #}
+{% import "_components.html" as ui %}
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}MedGaurd{% endblock %}</title>
+  <link rel="preconnect" href="https://api.fontshare.com">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% block head %}{% endblock %}
 </head>
 <body>
-  {# Navigation bar and flash messages go here #}
-  <main>
+{% set user = current_user if current_user is defined and current_user else (user if user is defined and user else none) %}
+{% set endpoint = request.endpoint if request else '' %}
+
+{% block body %}
+<div class="app">
+  {% if user %}
+  <nav class="sidebar" aria-label="Main">
+    <a class="brand" href="{{ url_for('dashboard') }}">
+      {{ ui.logo(40) }}
+      MedGaurd
+    </a>
+
+    <div class="nav">
+      <a class="nav__link {% if endpoint == 'dashboard' %}is-active{% endif %}" href="{{ url_for('dashboard') }}">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+        Dashboard
+      </a>
+      <a class="nav__link {% if endpoint in ('patient_detail', 'prescribe_submit') %}is-active{% endif %}" href="{{ url_for('dashboard') }}#patients">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>
+        Patients
+      </a>
+      <a class="nav__link {% if endpoint == 'medications_page' %}is-active{% endif %}" href="/medications">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><g transform="rotate(-45 12 12)"><rect x="3" y="8" width="18" height="8" rx="4"/><path d="M12 8v8"/></g></svg>
+        Medicines
+      </a>
+      <a class="nav__link" href="{{ url_for('dashboard') }}#alerts">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 1112 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 004 0"/></svg>
+        Safety alerts
+      </a>
+      <a class="nav__link" href="{{ url_for('dashboard') }}#add-patient">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+        New patient
+      </a>
+    </div>
+
+    <div class="user-card">
+      <span class="avatar" aria-hidden="true">{{ (user.full_name or user.username)[:2] }}</span>
+      <div class="user-card__info">
+        <div class="user-card__name">{{ (user.full_name or user.username)|truncate(40, true) }}</div>
+        <div class="user-card__role">{{ (user.role or '')|lower }}</div>
+      </div>
+      <form method="post" action="{{ url_for('logout') }}">
+{% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+        <button class="icon-button" type="submit" aria-label="Log out" title="Log out">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3M10 17l-5-5 5-5M5 12h11"/></svg>
+        </button>
+      </form>
+    </div>
+  </nav>
+  {% endif %}
+
+  <main class="content {% if not user %}content--full{% endif %}">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+      <div class="flashes" role="status">
+        {% for category, message in messages %}
+        <div class="flash flash--{{ category if category in ('error', 'success', 'warning', 'info') else 'info' }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% endwith %}
+
     {% block content %}{% endblock %}
   </main>
+</div>
+{% endblock %}
+
+{{ ui.loading_overlay() }}
+
+<script>
+  /* Shared UI motion: count-up numbers, animated chart rings, loading buttons. */
+  (function () {
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    document.querySelectorAll("[data-count]").forEach(function (el) {
+      var target = parseFloat(el.getAttribute("data-count")) || 0;
+      var suffix = el.getAttribute("data-suffix") || "";
+      if (reduce || target === 0) { el.textContent = target + suffix; return; }
+      var start = null, duration = 900;
+      function step(ts) {
+        if (!start) start = ts;
+        var p = Math.min((ts - start) / duration, 1);
+        var eased = 1 - Math.pow(1 - p, 3);
+        el.textContent = Math.round(target * eased) + suffix;
+        if (p < 1) requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    });
+
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        document.querySelectorAll("[data-dash]").forEach(function (el) {
+          var p = Math.max(0, Math.min(100, parseFloat(el.getAttribute("data-dash")) || 0));
+          el.style.strokeDasharray = p + " " + (100 - p);
+        });
+      }, 150);
+    });
+
+    /* Capsule-opens loading overlay for forms marked data-capsule-loading */
+    var loader = document.getElementById("capsule-loader");
+    document.querySelectorAll("form[data-capsule-loading]").forEach(function (form) {
+      form.addEventListener("submit", function () {
+        if (!loader) return;
+        var text = document.getElementById("capsule-loader-text");
+        if (text) text.textContent = form.getAttribute("data-capsule-loading") || "Checking safety…";
+        loader.hidden = false;
+      });
+    });
+    window.addEventListener("pageshow", function () { if (loader) loader.hidden = true; });
+
+    document.querySelectorAll("form[data-loading]").forEach(function (form) {
+      form.addEventListener("submit", function () {
+        var btn = form.querySelector("button[type=submit]");
+        if (!btn) return;
+        btn.classList.add("is-loading");
+        btn.textContent = form.getAttribute("data-loading");
+        setTimeout(function () { btn.disabled = true; }, 0);
+      });
+    });
+  })();
+</script>
+{% block scripts %}{% endblock %}
 </body>
 </html>

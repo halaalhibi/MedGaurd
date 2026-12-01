@@ -1,7 +1,486 @@
 {# Patient clinical chart: allergies/conditions, interactive Neo4j graph,
-   prescribe form, decision banner, safe alternatives, and prescription history. #}
+   prescribe form, decision banner, safe alternatives, and prescription history.
+
+   Context:
+     user          -> domain.models.User (logged-in clinician)  [current_user also accepted]
+     patient       -> domain.models.Patient                  (id, name, age, weight_kg)
+     conditions    -> list[domain.models.Condition]          (code, name, kind: "allergy" | "disease")
+     prescriptions -> list[dict], newest first. Keys read (missing keys are fine):
+                      med_name / med_code, dose_mg, frequency_per_day, prescribed_on,
+                      status, issued_by / username, override_reason
+     medications   -> list[domain.models.Medication]         (code, name, therapeutic_class, min_dose_mg, max_dose_mg, daily_max_mg)
+     decision      -> domain.models.PrescriptionDecision or None (only after a prescribe submit)
+     receipt       -> str or None  (optional text from write_safety_receipt)
+     form          -> dict or None (optional: last submitted values to refill the form)
+
+   The prescribe form posts to url_for('prescribe_submit', patient_id=patient.id) with fields:
+     med_code, dose_mg, frequency_per_day, prescribed_on (YYYY-MM-DD, optional),
+     policy ("strict" | "override"), override_reason
+   The graph is loaded from url_for('patient_graph_api', patient_id=patient.id). #}
 {% extends "base.html" %}
-{% block title %}Patient Chart — MedGaurd{% endblock %}
+{% import "_components.html" as ui %}
+{% block title %}{{ patient.name|truncate(40, true) }} — MedGaurd{% endblock %}
+
 {% block content %}
-  {# Patient summary, #clinical-graph container, prescribe form, decision banner, and history go here #}
+{% set me = current_user if current_user is defined and current_user else (user if user is defined and user else none) %}
+{% set conditions = conditions or [] %}
+{% set prescriptions = prescriptions or [] %}
+{% set medications = medications or [] %}
+{% set form = form or {} %}
+{% set decision = decision if decision is defined else none %}
+{% set is_pharmacist = me and me.role == 'PHARMACIST' %}
+
+{# Look-ups so codes can be shown with friendly names and the right pill colour #}
+{% set med_by_code = {} %}
+{% for m in medications %}{% set _ = med_by_code.update({m.code: m}) %}{% endfor %}
+{% set cond_by_code = {} %}
+{% for c in conditions %}{% set _ = cond_by_code.update({c.code: c}) %}{% endfor %}
+
+{% set highlighted = [] %}
+{% if decision and decision.report %}
+  {% for c in decision.report.conflicts %}
+    {% for node_id in (c.path_nodes or []) %}{% set _ = highlighted.append(node_id) %}{% endfor %}
+  {% endfor %}
+{% endif %}
+
+<a class="back-link" href="{{ url_for('dashboard') }}">← Back to dashboard</a>
+
+{# ---------- Patient ID card ---------- #}
+<section class="card id-card">
+  <div class="id-card__who">
+    <span class="id-card__photo" aria-hidden="true">{{ patient.name[:2] }}</span>
+    <div>
+      <div class="id-card__label">PATIENT ID CARD</div>
+      <h1 class="patient-head__name">{{ patient.name|truncate(80, true) }}</h1>
+      <div class="id-card__facts">
+        <span><small>ID</small><strong>{{ patient.id|truncate(20, true) }}</strong></span>
+        <span><small>Age</small><strong>{{ patient.age }}</strong></span>
+        <span><small>Weight</small><strong>{{ patient.weight_kg }} kg</strong></span>
+      </div>
+      {% set diseases = conditions|rejectattr('kind', 'equalto', 'allergy')|list %}
+      {% if diseases %}
+      <div class="id-card__label" style="margin-top: 12px;">CONDITIONS</div>
+      <div class="chips" style="margin-top: 6px;" aria-label="Conditions">
+        {% for c in diseases %}<span class="chip chip--disease">{{ c.name|truncate(60, true) }}</span>{% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  <div class="id-card__side">
+    {% set allergies = conditions|selectattr('kind', 'equalto', 'allergy')|list %}
+    {% if allergies %}
+    <div class="id-card__label">ALLERGIES</div>
+    <div class="wristbands" aria-label="Allergies">
+      {% for a in allergies %}{{ ui.wristband((a.name if 'allerg' in a.name|lower else 'Allergy · ' ~ a.name)|truncate(30, true)) }}{% endfor %}
+    </div>
+    {% elif not conditions %}
+    <span class="chip">No known allergies or conditions</span>
+    {% else %}
+    <span class="chip">No known allergies</span>
+    {% endif %}
+  </div>
+</section>
+
+{# ---------- Medicine cabinet (current medicines, one smiley bottle each) ---------- #}
+{% set cabinet = [] %}
+{% set seen = [] %}
+{% for rx in prescriptions %}
+  {% set code = rx.med_code or rx.med_name %}
+  {% if code and code not in seen and (rx.status or 'APPROVED') in ('APPROVED', 'OVERRIDDEN') %}
+    {% set _ = seen.append(code) %}{% set _ = cabinet.append(rx) %}
+  {% endif %}
+{% endfor %}
+{% if cabinet %}
+<section class="card cabinet" aria-label="Medicine cabinet">
+  <div class="card__head">
+    <h2>Medicine cabinet</h2>
+    <span class="muted small">Medicines {{ patient.name.split(' ')[0]|truncate(20, true) }} takes now</span>
+  </div>
+  <div class="cabinet__shelf">
+    {% for rx in cabinet[:8] %}
+      {% set m = med_by_code.get(rx.med_code) %}
+      {% set label = rx.med_name or (m.name if m else (rx.med_code or '')|replace('_', ' ')|title) %}
+      {% set detail = ((rx.dose_mg ~ ' mg') if rx.dose_mg else '') ~ ((' · ' ~ rx.frequency_per_day ~ '×/day') if rx.frequency_per_day else '') %}
+      {{ ui.bottle(label, detail, m.therapeutic_class if m else label, rx.frequency_per_day or 1) }}
+    {% endfor %}
+  </div>
+  <div class="cabinet__board" aria-hidden="true"></div>
+</section>
+{% endif %}
+
+<div class="row">
+  {# ---------- Prescription pad ---------- #}
+  <div class="col" style="flex: 1 1 360px;">
+    <section class="card rx-pad" id="prescribe" style="flex: 1;">
+      <div class="rx-pad__head">
+        <span class="rx-pad__brand">MedGaurd prescription</span>
+        <span class="rx-pad__meta">Today<br><span id="rx-today"></span></span>
+      </div>
+      <form class="rx-pad__body" method="post" action="{{ url_for('prescribe_submit', patient_id=patient.id) }}" data-capsule-loading="Checking safety…">
+{% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+        <div class="rx-pad__patient"><span class="muted small">Patient</span><strong>{{ patient.name|truncate(60, true) }} · {{ patient.id|truncate(20, true) }}</strong></div>
+        <div class="rx-pad__rx" aria-hidden="true">℞</div>
+
+        <label class="field">Medication
+          <select class="select" name="med_code" id="med-select" required>
+            <option value="" disabled {% if not form.med_code %}selected{% endif %}>Choose a medication</option>
+            {% for m in medications %}
+            {% set ps = ui.pill_style(m.therapeutic_class).split('|') %}
+            <option value="{{ m.code }}"
+                    data-min="{{ m.min_dose_mg }}" data-max="{{ m.max_dose_mg }}" data-daily="{{ m.daily_max_mg }}"
+                    data-name="{{ m.name }}" data-class="{{ m.therapeutic_class }}"
+                    data-shape="{{ ps[0] }}" data-colour="{{ ps[1] }}"
+                    {% if form.med_code == m.code %}selected{% endif %}>
+              {{ m.name }} · {{ m.therapeutic_class }}
+            </option>
+            {% endfor %}
+          </select>
+        </label>
+        <div class="rx-pad__chosen" id="med-chosen" aria-live="polite">Pick a medication to see its safe dose range.</div>
+
+        <div class="form-2">
+          <label class="field">Dose (mg)
+            <input class="input" type="number" id="dose-input" name="dose_mg" min="0.01" max="100000" step="any" value="{{ form.dose_mg or '' }}" required>
+          </label>
+          <label class="field">Times per day
+            <input class="input" type="number" id="freq-input" name="frequency_per_day" min="1" max="24" step="1" value="{{ form.frequency_per_day or 1 }}" required>
+          </label>
+        </div>
+
+        <div class="dose-pack" aria-live="polite">
+          <div class="dose-pack__title">Doses per day</div>
+          <div class="dose-pack__grid" id="dose-pack"></div>
+        </div>
+
+        <div class="gauge" id="dose-gauge" aria-live="polite">
+          <div class="gauge__dial">
+            <svg viewBox="0 0 120 66" aria-hidden="true">
+              <path class="gauge__track" d="M10 60 A50 50 0 0 1 110 60"/>
+              <path class="gauge__value" id="gauge-value" d="M10 60 A50 50 0 0 1 110 60" pathLength="100"/>
+            </svg>
+            <span class="gauge__pct" id="gauge-pct">0%</span>
+          </div>
+          <div>
+            <div class="gauge__title">Daily limit</div>
+            <div class="gauge__text" id="gauge-text">Choose a medication and dose to see how close it is to the daily limit.</div>
+          </div>
+        </div>
+
+        <label class="field">Date (optional)
+          <input class="input" type="date" name="prescribed_on" value="{{ form.prescribed_on or '' }}">
+        </label>
+
+        <label class="field">Decision policy
+          <select class="select" name="policy" id="policy-select">
+            <option value="strict" {% if (form.policy or 'strict') == 'strict' %}selected{% endif %}>Strict</option>
+            <option value="override" {% if form.policy == 'override' %}selected{% endif %}>Pharmacist override</option>
+          </select>
+          {% if not is_pharmacist %}<span class="field__hint">Only pharmacists can use the override policy.</span>{% endif %}
+        </label>
+
+        <label class="field override-box {% if form.policy == 'override' %}is-visible{% endif %}" id="override-box">Override reason
+          <textarea class="textarea" name="override_reason" maxlength="500" placeholder="Why is this prescription acceptable despite the warning?">{{ form.override_reason or '' }}</textarea>
+        </label>
+
+        {# Handwritten look only: the name is the logged-in user who sends the prescription (prescribe(request, user)) #}
+        <div class="rx-pad__sign">
+          <div class="rx-pad__signature">
+            <div class="rx-pad__script">{{ (me.full_name if me else '')|truncate(24, true) }}</div>
+            <div class="rx-pad__line">Prescribed by{% if me %} · {{ me.role|title }}{% endif %}</div>
+          </div>
+        </div>
+
+        <button class="btn btn--block" type="submit">Check safety</button>
+      </form>
+    </section>
+  </div>
+
+  <section class="card graph-card" style="flex: 1.3 1 420px; min-width: 0;">
+    <div class="card__head">
+      <h2>Clinical graph</h2>
+      <span class="muted small">{% if highlighted %}Conflict path shown in red{% else %}Patient, medicines and conditions{% endif %}</span>
+    </div>
+    <div id="clinical-graph" class="graph" role="img" aria-label="Graph of {{ patient.name|truncate(40, true) }}'s medications, ingredients and conditions">
+      <div class="graph__status">Loading graph…</div>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <span class="legend__item"><span class="legend__swatch legend__swatch--patient"></span>Patient</span>
+      <span class="legend__item"><span class="legend__swatch legend__swatch--prescription"></span>Prescription</span>
+      <span class="legend__item"><span class="legend__swatch legend__swatch--medication"></span>Medication</span>
+      <span class="legend__item"><span class="legend__swatch legend__swatch--ingredient"></span>Ingredient</span>
+      <span class="legend__item"><span class="legend__swatch legend__swatch--condition"></span>Condition</span>
+      <span class="legend__item"><span class="legend__swatch legend__swatch--allergy"></span>Allergy</span>
+      <span class="legend__item"><span class="legend__swatch legend__swatch--conflict"></span>Conflict</span>
+    </div>
+  </section>
+</div>
+
+{# ---------- Decision: clear verdict, cute clash pictures, safe alternatives ---------- #}
+{% if decision %}
+{% set status = (decision.status or '')|lower %}
+{% set conflicts = decision.report.conflicts if decision.report else [] %}
+{% set new_med = med_by_code.get(decision.med_code) %}
+{% set new_label = new_med.name if new_med else (decision.med_code or '')|replace('_', ' ')|title %}
+<section class="card decision decision--{{ status }}" id="decision" aria-live="polite">
+  <div class="verdict verdict--{{ status }}">
+    <div class="verdict__icon" aria-hidden="true">
+      {% if decision.status in ('APPROVED', 'OVERRIDDEN') %}
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+      {% elif decision.status == 'NEEDS_OVERRIDE' %}
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M9 6v12M15 6v12"/></svg>
+      {% else %}
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>
+      {% endif %}
+    </div>
+    <div style="flex: 1; min-width: 220px;">
+      <div class="verdict__title">
+        {% if decision.status == 'APPROVED' %}Safe to give
+        {% elif decision.status == 'OVERRIDDEN' %}Approved by pharmacist
+        {% elif decision.status == 'NEEDS_OVERRIDE' %}Needs pharmacist review
+        {% else %}Do not give{% endif %}
+      </div>
+      <div class="verdict__sub">
+        <strong>{{ new_label|truncate(40, true) }}</strong> for {{ patient.name|truncate(40, true) }}
+        {%- if decision.next_step %} — {{ decision.next_step|truncate(160, true) }}{% endif %}
+      </div>
+    </div>
+    <span class="badge badge--{{ status }}">{{ decision.status|replace('_', ' ') }}</span>
+  </div>
+
+  <div class="decision__grid" style="margin-top: 20px;">
+    <div>
+      <h4 style="margin: 0 0 8px; font-size: 15px;">Why</h4>
+      {% if conflicts %}
+      <div class="conflicts">
+        {% for c in conflicts %}
+        {# path_nodes look like [patient_id, "MED:WARFARIN" or "COND:ASTHMA", "ING:...", "MED:<new>"] #}
+        {# The medicine the patient already takes (or their condition) is the first MED:/COND: node in the path #}
+        {% set ns = namespace(other='') %}
+        {% for node in (c.path_nodes or [])[:-1] %}
+          {% if not ns.other and (node.startswith('MED:') or node.startswith('COND:')) %}{% set ns.other = node.split(':')[-1] %}{% endif %}
+        {% endfor %}
+        {% set other_code = ns.other %}
+        {% set other_obj = med_by_code.get(other_code) or cond_by_code.get(other_code) %}
+        {% set other_label = other_obj.name if other_obj else other_code|replace('_', ' ')|title %}
+        <div class="conflict">
+          <div class="conflict__head">
+            <span class="badge badge--{{ (c.severity or 'none')|lower }}">{{ c.severity }}</span>
+            {% set rule_labels = {'DrugInteractionRule': 'Drug interaction', 'AllergyConditionRule': 'Allergy / condition', 'DuplicateIngredientRule': 'Same active ingredient', 'DosageRule': 'Dose limit'} %}
+            {% set rule_text = rule_labels.get(c.rule_name, (c.rule_name or '')|replace('Rule', '')) %}
+            {% if c.rule_name == 'AllergyConditionRule' and other_obj and other_obj.kind is defined %}{% set rule_text = 'Allergy' if other_obj.kind == 'allergy' else 'Condition' %}{% endif %}
+            <span class="conflict__rule">{{ rule_text|truncate(40, true) }}</span>
+          </div>
+          {{ ui.clash(c, new_label, other_label, new_med.therapeutic_class if new_med else new_label, other_obj.therapeutic_class if (other_obj and other_obj.therapeutic_class is defined) else other_label, other_obj.kind if (other_obj and other_obj.kind is defined) else '') }}
+          <div class="conflict__why">{{ c.message|truncate(300, true) }}</div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="conflict all-clear">
+        <div class="all-clear__pill">{{ ui.pill(new_med.therapeutic_class if new_med else new_label, 'lg', 'happy') }}</div>
+        <span class="clash__name">{{ new_label|truncate(24, true) }}</span>
+        <div class="conflict__why">No safety conflicts found — all clear.</div>
+      </div>
+      {% endif %}
+    </div>
+
+    <div>
+      <h4 style="margin: 0 0 8px; font-size: 15px;">Safe alternatives</h4>
+      {% if decision.alternatives %}
+      <div class="alternatives">
+        {% for alt in decision.alternatives %}
+        <div class="alternative">
+          {{ ui.pill(alt.therapeutic_class, 'md', 'happy') }}
+          <div style="flex: 1; min-width: 0;">
+            <div class="alternative__name">{{ alt.name|truncate(40, true) }}</div>
+            <div class="alternative__meta">{{ alt.therapeutic_class }} · {{ alt.min_dose_mg }}–{{ alt.max_dose_mg }} mg per dose · no conflicts found</div>
+          </div>
+          <button class="btn btn--small" type="button" data-use-med="{{ alt.code }}">Use this</button>
+        </div>
+        {% endfor %}
+      </div>
+      {% elif decision.status in ('BLOCKED', 'NEEDS_OVERRIDE') %}
+      <p class="empty">No conflict-free alternative found in the same class.</p>
+      {% else %}
+      <p class="empty">Not needed — this prescription is safe.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if receipt %}<pre class="receipt">{{ receipt }}</pre>{% endif %}
+</section>
+{% endif %}
+
+{# ---------- History ---------- #}
+<section class="card" id="history">
+  <div class="card__head">
+    <h2>Prescription history</h2>
+    <span class="muted small">{{ prescriptions|length }} records</span>
+  </div>
+  {% if prescriptions %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Medication</th><th>Dose</th><th>Date</th><th>Decision</th><th>By</th></tr>
+      </thead>
+      <tbody>
+        {% for rx in prescriptions %}
+        {% set rx_status = rx.status or '' %}
+        {% set m = med_by_code.get(rx.med_code) %}
+        {% set label = rx.med_name or rx.medication or (m.name if m else rx.med_code) or '—' %}
+        <tr>
+          <td><span class="person">{{ ui.pill(m.therapeutic_class if m else label, 'sm') }}<strong>{{ label|truncate(60, true) }}</strong></span></td>
+          <td class="muted">{% if rx.dose_mg %}{{ rx.dose_mg }} mg{% if rx.frequency_per_day %} × {{ rx.frequency_per_day }}/day{% endif %}{% else %}—{% endif %}</td>
+          <td class="muted">{{ rx.prescribed_on or '—' }}</td>
+          <td>{% if rx_status %}<span class="badge badge--{{ rx_status|lower }}">{{ rx_status|replace('_', ' ') }}</span>{% else %}—{% endif %}</td>
+          <td class="muted">{{ (rx.issued_by or rx.username or '—')|truncate(30, true) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">No prescriptions yet for this patient.</p>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+{# Blocks have their own scope, so the conflict node ids are collected again here. #}
+{% set graph_highlight = [] %}
+{% if decision is defined and decision and decision.report %}
+  {% for c in decision.report.conflicts %}
+    {% for node_id in (c.path_nodes or []) %}{% set _ = graph_highlight.append(node_id) %}{% endfor %}
+  {% endfor %}
+{% endif %}
+{# Graph library: local copy first (works offline), online copy only if the local file is missing #}
+<script src="{{ url_for('static', filename='vendor/vis-network.min.js') }}"></script>
+<script>
+  if (typeof vis === "undefined") {
+    document.write('<script src="https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js"><\/script>');
+  }
+</script>
+<script src="{{ url_for('static', filename='graph.js') }}"></script>
+<script>
+  renderPatientGraph(
+    "clinical-graph",
+    {{ url_for('patient_graph_api', patient_id=patient.id)|tojson }},
+    {{ graph_highlight|tojson }}
+  );
+
+  (function () {
+    var medSelect = document.getElementById("med-select");
+    var chosen = document.getElementById("med-chosen");
+    var pack = document.getElementById("dose-pack");
+    var today = document.getElementById("rx-today");
+    if (today) today.textContent = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+    var policy = document.getElementById("policy-select");
+    var overrideBox = document.getElementById("override-box");
+
+    function pillIcon(shape, colour) {
+      var el = document.createElement("span");
+      el.className = "pill pill--" + shape + " pill--md";
+      el.style.setProperty("--pill", colour);
+      el.setAttribute("aria-hidden", "true");
+      if (shape === "capsule") {
+        el.innerHTML = '<span class="pill__half"></span><span class="pill__half pill__half--light"></span>';
+      } else {
+        el.innerHTML = '<span class="pill__score"></span>';
+      }
+      return el;
+    }
+
+    function showDoseRange() {
+      var opt = medSelect && medSelect.options[medSelect.selectedIndex];
+      if (!opt || !opt.value) return;
+      chosen.textContent = "";
+      chosen.appendChild(pillIcon(opt.dataset.shape, opt.dataset.colour));
+      var text = document.createElement("span");
+      text.textContent = opt.dataset.name + " · safe dose " + opt.dataset.min + "–" + opt.dataset.max +
+        " mg, max " + opt.dataset.daily + " mg per day";
+      chosen.appendChild(text);
+    }
+
+    function updatePack() {
+      var n = Math.max(0, Math.min(parseInt(freqInput.value, 10) || 0, 24));
+      pack.textContent = "";
+      if (!n) {
+        var empty = document.createElement("span");
+        empty.className = "dose-pack__empty";
+        empty.textContent = "Enter how many times a day.";
+        pack.appendChild(empty);
+        return;
+      }
+      for (var i = 0; i < n; i++) {
+        var slot = document.createElement("div");
+        slot.className = "dose-pack__slot";
+        slot.style.animationDelay = (i * 40) + "ms";
+        var pill = document.createElement("span");
+        pill.className = "dose-pack__pill";
+        var label = document.createElement("span");
+        label.textContent = "Dose " + (i + 1);
+        slot.appendChild(pill);
+        slot.appendChild(label);
+        pack.appendChild(slot);
+      }
+    }
+    var doseInput = document.getElementById("dose-input");
+    var freqInput = document.getElementById("freq-input");
+    var gauge = document.getElementById("dose-gauge");
+    var gaugeValue = document.getElementById("gauge-value");
+    var gaugePct = document.getElementById("gauge-pct");
+    var gaugeText = document.getElementById("gauge-text");
+
+    function updateGauge() {
+      var opt = medSelect && medSelect.options[medSelect.selectedIndex];
+      var dose = parseFloat(doseInput.value) || 0;
+      var freq = parseInt(freqInput.value, 10) || 0;
+      gauge.classList.remove("is-warn", "is-over");
+      if (!opt || !opt.value || !dose || !freq) {
+        gaugeValue.style.strokeDasharray = "0 100";
+        gaugePct.textContent = "0%";
+        gaugeText.textContent = "Choose a medication and dose to see how close it is to the daily limit.";
+        return;
+      }
+      var daily = dose * freq;
+      var max = parseFloat(opt.dataset.daily) || 0;
+      var minDose = parseFloat(opt.dataset.min) || 0;
+      var maxDose = parseFloat(opt.dataset.max) || 0;
+      var pct = max ? Math.round(daily / max * 100) : 0;
+      gaugeValue.style.strokeDasharray = Math.min(pct, 100) + " " + (100 - Math.min(pct, 100));
+      gaugePct.textContent = pct + "%";
+
+      var msg = daily + " mg of " + max + " mg allowed per day.";
+      if (pct > 100) { gauge.classList.add("is-over"); msg = "Over the daily limit: " + msg; }
+      else if (pct >= 80) { gauge.classList.add("is-warn"); msg = "Close to the daily limit: " + msg; }
+      if (maxDose && dose > maxDose) { gauge.classList.add("is-over"); msg += " Single dose is above " + maxDose + " mg."; }
+      else if (minDose && dose < minDose) { msg += " Single dose is below the usual " + minDose + " mg."; }
+      gaugeText.textContent = msg;
+    }
+
+    function toggleOverride() {
+      overrideBox.classList.toggle("is-visible", policy.value === "override");
+    }
+
+    if (medSelect) {
+      medSelect.addEventListener("change", function () { showDoseRange(); updateGauge(); });
+      doseInput.addEventListener("input", updateGauge);
+      freqInput.addEventListener("input", function () { updateGauge(); updatePack(); });
+      showDoseRange();
+      updateGauge();
+      updatePack();
+    }
+    if (policy) { policy.addEventListener("change", toggleOverride); toggleOverride(); }
+
+    document.querySelectorAll("[data-use-med]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        medSelect.value = btn.getAttribute("data-use-med");
+        showDoseRange();
+        updateGauge();
+        document.getElementById("prescribe").scrollIntoView({ behavior: "smooth" });
+        medSelect.focus();
+      });
+    });
+  })();
+</script>
 {% endblock %}
