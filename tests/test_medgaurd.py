@@ -1,8 +1,12 @@
 """Tests for the MedGaurd app."""
 
+import sys
 from io import StringIO
+from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cli import main as cli_main
 from database.memory_repo import InMemoryRepository
@@ -162,5 +166,94 @@ def test_cli_shows_a_message_for_bad_dose(capsys, monkeypatch):
     output = capsys.readouterr()
     message = output.out + output.err
     assert result != 0
-    assert "Dose must be greater than 0 mg." in message
+    assert "Dose must be between 0 and 1,000,000 mg." in message
     assert "Traceback" not in message
+
+
+def test_prescription_rejects_nan_and_inf_dose():
+    with pytest.raises(ValidationError):
+        PrescriptionRequest("P1", "IBUPROFEN", float("nan"), 1)
+    with pytest.raises(ValidationError):
+        PrescriptionRequest("P1", "IBUPROFEN", float("inf"), 1)
+    with pytest.raises(ValidationError):
+        PrescriptionRequest("P1", "IBUPROFEN", True, 1)
+
+
+def test_security_malicious_inputs_and_cross_user_access(capsys, monkeypatch):
+    repo = make_repo()
+    app = create_app(repo, "test-secret")
+    app.config["TESTING"] = True
+    client = app.test_client()
+
+    # Login as dr_sara (owns P1, P2 — must NOT access pharm_ali's P3)
+    client.post("/login", data={"username": "dr_sara", "password": "doctor123"})
+    forbidden = client.get("/api/patients/P3/graph")
+    assert forbidden.status_code == 403
+
+    # Cypher-injection-like patient ID rejected cleanly
+    bad_pt = client.post(
+        "/patients",
+        data={
+            "patient_id": "P9'}) MATCH (n) DETACH DELETE n //",
+            "name": "<script>alert(1)</script>",
+            "age": "30",
+            "weight_kg": "70",
+        },
+        follow_redirects=True,
+    )
+    assert bad_pt.status_code == 200
+    assert b"<script>alert(1)</script>" not in bad_pt.data
+
+    # CLI blocks receipt path traversal cleanly without traceback
+    monkeypatch.setattr("cli.build_repository", lambda use_memory, config: repo)
+    exit_code = cli_main(
+        [
+            "--memory",
+            "prescribe",
+            "--user", "dr_sara",
+            "--patient", "P1",
+            "--med", "PARACETAMOL",
+            "--dose", "500",
+            "--receipt", "../../escape.txt",
+        ]
+    )
+    out = capsys.readouterr()
+    assert exit_code != 0
+    assert "Traceback" not in (out.out + out.err)
+
+
+def test_register_medications_and_404_routes():
+    repo = make_repo()
+    app = create_app(repo, "test-secret")
+    app.config["TESTING"] = True
+    client = app.test_client()
+
+    res = client.post(
+        "/register",
+        data={
+            "full_name": "Dr. New Clinician",
+            "username": "dr_new",
+            "role": "DOCTOR",
+            "password": "password123",
+            "confirm_password": "password123",
+        },
+        follow_redirects=True,
+    )
+    assert res.status_code == 200
+    assert repo.get_user("dr_new") is not None
+
+    meds_res = client.get("/medications")
+    assert meds_res.status_code == 200
+    assert b"Ibuprofen" in meds_res.data
+
+    patients_res = client.get("/patients")
+    assert patients_res.status_code == 200
+    assert b"Patients" in patients_res.data
+
+    alerts_res = client.get("/alerts")
+    assert alerts_res.status_code == 200
+    assert b"Safety alerts" in alerts_res.data
+
+    not_found = client.get("/this-page-does-not-exist")
+    assert not_found.status_code == 404
+    assert b"404" in not_found.data

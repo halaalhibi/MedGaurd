@@ -138,15 +138,19 @@ class PrescriptionRequest:
         if not clean_med:
             raise ValidationError("Medication code cannot be empty.")
 
+        if isinstance(dose_mg, bool):
+            raise ValidationError("Dose must be a valid number, not a boolean.")
         try:
             numeric_dose = float(dose_mg)
         except (TypeError, ValueError) as exc:
             raise ValidationError("Dose must be a valid number.") from exc
         if math.isnan(numeric_dose) or math.isinf(numeric_dose):
             raise ValidationError("Dose must be a real number of mg.")
-        if numeric_dose <= 0:
-            raise ValidationError("Dose must be greater than 0 mg.")
+        if numeric_dose <= 0 or numeric_dose > 1_000_000:
+            raise ValidationError("Dose must be between 0 and 1,000,000 mg.")
 
+        if isinstance(frequency_per_day, bool):
+            raise ValidationError("Frequency per day must be a whole number.")
         try:
             numeric_freq = int(frequency_per_day)
         except (TypeError, ValueError) as exc:

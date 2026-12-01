@@ -4,6 +4,7 @@ Orchestrates safety rule evaluation, policy decisions, safe alternative
 lookup, transactional persistence, and alert dispatch for both Flask and CLI.
 """
 
+import math
 import re
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -208,11 +209,15 @@ class PrescriptionService:
             raise ValidationError("Patient name must be at most 80 characters.")
 
         # Form values arrive as strings, so convert safely
+        if isinstance(age, bool) or isinstance(weight_kg, bool):
+            raise ValidationError("Age and weight must be numeric values.")
         try:
             age = int(age)
             weight_kg = float(weight_kg)
         except (TypeError, ValueError):
             raise ValidationError("Age must be a whole number and weight must be a number.") from None
+        if math.isnan(weight_kg) or math.isinf(weight_kg):
+            raise ValidationError("Weight must be a real number.")
         if not 0 <= age <= 130:
             raise ValidationError("Age must be between 0 and 130.")
         if not 0 < weight_kg <= 500:

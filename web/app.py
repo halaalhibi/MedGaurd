@@ -5,6 +5,8 @@ and the JSON graph endpoint while delegating all business logic to services.
 """
 
 import re
+from io import StringIO
+
 from flask import (
     Flask,
     flash,
@@ -17,6 +19,7 @@ from flask import (
 )
 
 from database.base import PrescriptionRepository
+from domain.alerts import write_safety_receipt
 from domain.models import (
     AuthorizationError,
     DatabaseConnectionError,
@@ -33,6 +36,15 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
     """Create and configure the Flask web application bound to a repository."""
     app = Flask(__name__, template_folder="templates", static_folder="static")
     app.secret_key = secret_key
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+    @app.after_request
+    def _set_security_headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "same-origin"
+        return response
 
     auth_service = AuthService(repo)
     rx_service = PrescriptionService(repo)
@@ -63,7 +75,8 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
             user = auth_service.authenticate(username, password)
         except AuthorizationError as err:
             flash(str(err), "error")
-            return render_template("login.html"), 401
+            return render_template("login.html", username=username), 401
+        session.clear()
         session["username"] = user.username
         flash(f"Welcome, {user.full_name} ({user.role}).", "success")
         return redirect(url_for("dashboard"))
@@ -152,6 +165,36 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
             medications=repo.list_medications(),
         )
 
+    @app.get("/patients")
+    def patients_page():
+        """Render the dedicated directory of patients managed by the logged-in clinician."""
+        user = _current_user()
+        if user is None:
+            return redirect(url_for("login_page"))
+        patients = rx_service.list_patients_for_user(user)
+        patient_rows = [
+            {"patient": p, "conditions": repo.get_patient_conditions(p.id)}
+            for p in patients
+        ]
+        return render_template(
+            "patients.html",
+            user=user,
+            patient_rows=patient_rows,
+        )
+
+    @app.get("/alerts")
+    def alerts_page():
+        """Render the dedicated clinical safety alerts audit page."""
+        user = _current_user()
+        if user is None:
+            return redirect(url_for("login_page"))
+        alerts = repo.list_alerts(limit=50)
+        return render_template(
+            "alerts.html",
+            user=user,
+            alerts=alerts,
+        )
+
     @app.post("/patients")
     def add_patient():
         """Create a new patient record from form input via PrescriptionService."""
@@ -229,6 +272,9 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
                 if node_id not in highlighted:
                     highlighted.append(node_id)
 
+        receipt_stream = StringIO()
+        write_safety_receipt(receipt_stream, decision)
+
         overview = rx_service.get_patient_overview(patient_id, user)
         return render_template(
             "patient.html",
@@ -239,6 +285,15 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
             medications=overview["medications"],
             decision=decision,
             highlighted_nodes=highlighted,
+            receipt=receipt_stream.getvalue(),
+            form={
+                "med_code": med_code,
+                "dose_mg": dose_mg,
+                "frequency_per_day": frequency_per_day,
+                "prescribed_on": prescribed_on or "",
+                "policy": policy_name,
+                "override_reason": override_reason,
+            },
         )
 
     @app.get("/api/patients/<patient_id>/graph")
@@ -267,8 +322,38 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
 
         flash(str(err), "error")
         referrer = request.referrer
-        if referrer and request.host_url in referrer:
+        if referrer and referrer.startswith(request.host_url):
             return redirect(referrer)
         return redirect(url_for("dashboard" if _current_user() else "login_page"))
+
+    @app.errorhandler(404)
+    def handle_not_found(_err):
+        """Render a friendly 404 page for HTML routes or JSON for API routes."""
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Endpoint not found."}), 404
+        return render_template("error.html", code=404, user=_current_user()), 404
+
+    @app.errorhandler(405)
+    def handle_method_not_allowed(_err):
+        """Render a friendly 405 error when an unsupported HTTP method is used."""
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Method not allowed."}), 405
+        return (
+            render_template(
+                "error.html",
+                code=405,
+                title="Method not allowed",
+                message="That action must be submitted through its form button.",
+                user=_current_user(),
+            ),
+            405,
+        )
+
+    @app.errorhandler(500)
+    def handle_server_error(_err):
+        """Render a friendly 500 error page without exposing stack traces."""
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Internal server error."}), 500
+        return render_template("error.html", code=500, user=_current_user()), 500
 
     return app

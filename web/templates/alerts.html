@@ -1,0 +1,111 @@
+{# Dedicated Safety Alerts page: all saved clinical safety alerts with severity filter.
+
+   Route in app.py: GET /alerts -> endpoint "alerts_page"
+   Context:
+     user   -> domain.models.User (logged-in clinician)
+     alerts -> list[domain.models.SafetyAlert] #}
+{% extends "base.html" %}
+{% block title %}Safety Alerts — MedGaurd{% endblock %}
+
+{% block content %}
+{% set alerts = alerts or [] %}
+{% set severe_count = alerts|selectattr('severity', 'equalto', 'SEVERE')|list|length %}
+{% set moderate_count = alerts|selectattr('severity', 'equalto', 'MODERATE')|list|length %}
+
+<div class="page-head">
+  <div>
+    <div class="eyebrow">Clinical audit trail</div>
+    <h1>Safety alerts <strong>({{ alerts|length }})</strong></h1>
+  </div>
+  <label class="search">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <span class="sr-only">Search alerts</span>
+    <input type="search" id="alert-search" placeholder="Search alerts" maxlength="80">
+  </label>
+</div>
+
+<div class="stats">
+  <div class="stat">
+    <div class="stat__label">Total alerts</div>
+    <div class="stat__value" data-count="{{ alerts|length }}">{{ alerts|length }}</div>
+    <div class="stat__hint">Saved in database</div>
+  </div>
+  <div class="stat stat--danger">
+    <div class="stat__label">Severe</div>
+    <div class="stat__value" data-count="{{ severe_count }}">{{ severe_count }}</div>
+    <div class="stat__hint">Hard-blocked prescriptions</div>
+  </div>
+  <div class="stat">
+    <div class="stat__label">Moderate</div>
+    <div class="stat__value" data-count="{{ moderate_count }}">{{ moderate_count }}</div>
+    <div class="stat__hint">Held or pharmacist-overridden</div>
+  </div>
+</div>
+
+{% if alerts %}
+<div class="class-filter" role="group" aria-label="Filter alerts by severity">
+  <button type="button" class="is-active" data-sev="">All</button>
+  <button type="button" data-sev="severe">Severe</button>
+  <button type="button" data-sev="moderate">Moderate</button>
+  <button type="button" data-sev="low">Low</button>
+</div>
+
+<section class="card">
+  <div class="card__head">
+    <h2>Alert log</h2>
+    <span class="muted small">Newest first</span>
+  </div>
+  <div class="alert-list" id="alerts-full-list" style="max-height: none;">
+    {% for a in alerts %}
+    <div class="alert-item" data-sev="{{ (a.severity or 'none')|lower }}" data-text="{{ (a.message ~ ' ' ~ a.id ~ ' ' ~ a.channel)|lower }}">
+      <div class="alert-item__top">
+        <span class="badge badge--{{ (a.severity or 'none')|lower }}">{{ a.severity }}</span>
+        <span class="alert-item__meta">{{ a.id }} · {{ (a.created_at or '')|replace('T', ' ')|truncate(19, true, '') }}</span>
+      </div>
+      <div class="alert-item__msg">{{ a.message|truncate(300, true) }}</div>
+      {% if a.channel %}<div class="alert-item__meta">Dispatched via {{ a.channel }}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  <p class="empty" id="alerts-no-match" hidden>No alerts match your filter.</p>
+</section>
+{% else %}
+<section class="card">
+  <p class="empty">No safety alerts recorded yet. Blocked or overridden prescriptions will appear here.</p>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var search = document.getElementById("alert-search");
+    var list = document.getElementById("alerts-full-list");
+    var empty = document.getElementById("alerts-no-match");
+    var activeSev = "";
+    if (!list) return;
+
+    function apply() {
+      var q = (search ? search.value : "").trim().toLowerCase();
+      var shown = 0;
+      list.querySelectorAll(".alert-item").forEach(function (item) {
+        var sevOk = !activeSev || item.getAttribute("data-sev") === activeSev;
+        var txtOk = !q || item.getAttribute("data-text").indexOf(q) !== -1;
+        item.hidden = !(sevOk && txtOk);
+        if (sevOk && txtOk) shown++;
+      });
+      if (empty) empty.hidden = shown !== 0;
+    }
+
+    if (search) search.addEventListener("input", apply);
+    document.querySelectorAll(".class-filter button").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        document.querySelectorAll(".class-filter button").forEach(function (b) { b.classList.remove("is-active"); });
+        btn.classList.add("is-active");
+        activeSev = btn.getAttribute("data-sev");
+        apply();
+      });
+    });
+  })();
+</script>
+{% endblock %}

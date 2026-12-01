@@ -28,9 +28,9 @@ Modeling these links natively in Neo4j avoids deeply nested SQL join tables and 
   - `services/prescription_service.py` — End-to-end safety evaluation, safe alternative lookup, transactional persistence, and alerts
   - `services/formatter.py` — `@singledispatch` and `@overload` display formatters
 - `web/` — Flask Web UI
-  - `web/app.py` — Flask routes and JSON graph API
-  - `web/templates/` — Jinja2 HTML templates (`base.html`, `_components.html`, `login.html`, `dashboard.html`, `medications.html`, `patient.html`)
-  - `web/static/` — Stylesheet (`style.css`) and interactive graph script (`graph.js`)
+  - `web/app.py` — Flask routes (login, register, dashboard, patients, medications, alerts, patient chart, prescribe, JSON graph API, error handlers)
+  - `web/templates/` — Jinja2 HTML templates (`base.html`, `_components.html`, `login.html`, `dashboard.html`, `patients.html`, `medications.html`, `alerts.html`, `patient.html`, `error.html`)
+  - `web/static/` — Stylesheet (`style.css`), interactive graph script (`graph.js`), and offline bundled assets (`vendor/vis-network.min.js`, `fonts/`)
 - `cli.py` — Argument-parsed CLI (`seed`, `patient`, `prescribe`, `alerts`, `serve`)
 - `config.py` — Environment configuration loader (`.env`)
 - `tests/test_medgaurd.py` — Automated `pytest` test suite
@@ -48,10 +48,13 @@ cp .env.example .env
 ## CLI Usage
 ```bash
 python cli.py seed
-python cli.py patient P1
+python cli.py patient P1 --user dr_sara
 python cli.py prescribe --user dr_sara --patient P1 --med IBUPROFEN --dose 400 --freq 2
 python cli.py alerts --limit 10
 python cli.py serve --port 5000
+
+# Offline in-memory mode (auto-seeds without Neo4j):
+python cli.py --memory serve --port 5000
 ```
 
 ## Running Tests

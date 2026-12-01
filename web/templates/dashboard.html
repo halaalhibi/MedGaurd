@@ -179,34 +179,52 @@
     function openDialog() {
       if (dialog && typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
     }
+    function closeDialog() {
+      if (dialog && dialog.open) dialog.close();
+      if (location.hash === "#add-patient") {
+        history.replaceState(null, "", location.pathname);
+      }
+    }
     document.querySelectorAll("[data-open-dialog]").forEach(function (b) { b.addEventListener("click", openDialog); });
     document.querySelectorAll("[data-close-dialog]").forEach(function (b) {
-      b.addEventListener("click", function () { dialog.close(); });
+      b.addEventListener("click", closeDialog);
     });
     if (dialog) {
-      dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });
-    }
-    /* app.py reads request.form.getlist("condition_codes"): send one value per code */
-    var addForm = dialog ? dialog.querySelector("form") : null;
-    var codesText = document.getElementById("condition-codes-text");
-    if (addForm && codesText) {
-      addForm.addEventListener("submit", function () {
-        addForm.querySelectorAll("input[data-generated-code]").forEach(function (el) { el.remove(); });
-        codesText.value.split(",").forEach(function (raw) {
-          var code = raw.trim().toUpperCase().replace(/[\s-]+/g, "_");
-          if (!code) return;
-          var hidden = document.createElement("input");
-          hidden.type = "hidden";
-          hidden.name = "condition_codes";
-          hidden.value = code;
-          hidden.setAttribute("data-generated-code", "");
-          addForm.appendChild(hidden);
-        });
+      dialog.addEventListener("click", function (e) { if (e.target === dialog) closeDialog(); });
+      dialog.addEventListener("cancel", function () {
+        if (location.hash === "#add-patient") {
+          history.replaceState(null, "", location.pathname);
+        }
       });
     }
 
-    function checkHash() { if (location.hash === "#add-patient") openDialog(); }
+    function highlightSection(id, focusEl) {
+      var section = document.getElementById(id);
+      if (!section) return;
+      section.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      section.style.boxShadow = "0 0 0 3px var(--lavender)";
+      setTimeout(function () { section.style.boxShadow = ""; }, 900);
+      if (focusEl) focusEl.focus();
+    }
+
+    function checkHash() {
+      if (location.hash === "#add-patient") {
+        openDialog();
+      } else if (location.hash === "#patients") {
+        highlightSection("patients", input);
+      } else if (location.hash === "#alerts") {
+        highlightSection("alerts");
+      }
+    }
     window.addEventListener("hashchange", checkHash);
+    document.querySelectorAll('a.nav__link[href*="#"]').forEach(function (link) {
+      link.addEventListener("click", function () {
+        var target = link.getAttribute("href").split("#")[1];
+        if (target === "add-patient") openDialog();
+        else if (target === "patients") highlightSection("patients", input);
+        else if (target === "alerts") highlightSection("alerts");
+      });
+    });
     checkHash();
   })();
 </script>

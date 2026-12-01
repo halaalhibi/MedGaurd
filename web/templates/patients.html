@@ -1,0 +1,95 @@
+{# Dedicated Patients directory page: all patients managed by the logged-in clinician.
+
+   Route in app.py: GET /patients -> endpoint "patients_page"
+   Context:
+     user         -> domain.models.User (logged-in clinician)
+     patient_rows -> list of {"patient": Patient, "conditions": list[Condition]} #}
+{% extends "base.html" %}
+{% block title %}Patients — MedGaurd{% endblock %}
+
+{% block content %}
+{% set rows = patient_rows or [] %}
+
+<div class="page-head">
+  <div>
+    <div class="eyebrow">Patient directory</div>
+    <h1>Patients <strong>({{ rows|length }})</strong></h1>
+  </div>
+  <div class="row" style="gap: 10px;">
+    <label class="search">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <span class="sr-only">Search patients</span>
+      <input type="search" id="patients-search" placeholder="Search by name or ID" maxlength="80">
+    </label>
+    <a class="btn" href="{{ url_for('dashboard') }}#add-patient">+ New patient</a>
+  </div>
+</div>
+
+<section class="card">
+  <div class="card__head">
+    <h2>Managed patients</h2>
+    <span class="muted small">Under {{ (user.full_name if user else 'your')|truncate(30, true) }}'s care</span>
+  </div>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="table" id="patients-table">
+      <thead>
+        <tr><th>Patient</th><th>Age</th><th>Weight</th><th>Conditions &amp; allergies</th><th><span class="sr-only">Open</span></th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        {% set p = row.patient %}
+        <tr data-search="{{ (p.name ~ ' ' ~ p.id)|lower }}">
+          <td>
+            <a class="person" href="{{ url_for('patient_detail', patient_id=p.id) }}">
+              <span class="avatar avatar--sm" aria-hidden="true">{{ p.name[:2] }}</span>
+              <span>
+                <span class="person__name">{{ p.name|truncate(60, true) }}</span>
+                <span class="person__id">{{ p.id|truncate(20, true) }}</span>
+              </span>
+            </a>
+          </td>
+          <td>{{ p.age }}</td>
+          <td>{{ p.weight_kg }} kg</td>
+          <td>
+            {% for c in (row.conditions or []) %}
+            <span class="chip {{ 'chip--allergy' if c.kind == 'allergy' else 'chip--disease' }}" style="font-size: 12px; padding: 4px 9px;">{{ c.name|truncate(28, true) }}</span>
+            {% else %}
+            <span class="muted small">—</span>
+            {% endfor %}
+          </td>
+          <td style="text-align: right;">
+            <a class="btn btn--small btn--ghost" href="{{ url_for('patient_detail', patient_id=p.id) }}">Open chart</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="empty" id="patients-no-match" hidden>No patient matches your search.</p>
+  {% else %}
+  <p class="empty">No patients yet. Click <strong>+ New patient</strong> to add your first patient.</p>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var input = document.getElementById("patients-search");
+    var table = document.getElementById("patients-table");
+    var noMatch = document.getElementById("patients-no-match");
+    if (!input || !table) return;
+    input.addEventListener("input", function () {
+      var q = input.value.trim().toLowerCase();
+      var shown = 0;
+      table.querySelectorAll("tbody tr").forEach(function (row) {
+        var hit = row.getAttribute("data-search").indexOf(q) !== -1;
+        row.hidden = !hit;
+        if (hit) shown++;
+      });
+      if (noMatch) noMatch.hidden = shown !== 0;
+    });
+  })();
+</script>
+{% endblock %}

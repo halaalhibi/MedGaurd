@@ -146,6 +146,8 @@ def handle_prescribe(
             raise ValidationError(
                 f"Receipt path '{args.receipt}' must stay inside '{base_dir}'."
             ) from exc
+        if resolved.is_dir():
+            raise ValidationError(f"Receipt path '{args.receipt}' is a directory, not a file.")
         resolved.parent.mkdir(parents=True, exist_ok=True)
         with resolved.open("w", encoding="utf-8") as file:
             write_safety_receipt(file, result)
@@ -177,6 +179,8 @@ def handle_serve(
     args: argparse.Namespace,
 ) -> int:
     """Start the web app."""
+    if not 1 <= args.port <= 65535:
+        raise ValidationError("Port must be between 1 and 65535.")
     app = create_app(repo, config.flask_secret_key)
     app.run(host=args.host, port=args.port, debug=args.debug)
     return 0
