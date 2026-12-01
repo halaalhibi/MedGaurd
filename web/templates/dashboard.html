@@ -140,13 +140,16 @@
           <input class="input" type="number" name="age" min="0" max="130" step="1" required>
         </label>
         <label class="field">Weight (kg)
-          <input class="input" type="number" name="weight_kg" min="0.5" max="500" step="0.1" required>
+          <input class="input" type="number" name="weight_kg" min="0.5" max="500" step="any" required>
         </label>
       </div>
-      <label class="field">Conditions &amp; allergies
-        <input class="input" id="condition-codes-text" placeholder="PENICILLIN_ALLERGY, ASTHMA" maxlength="300" pattern="[A-Za-z0-9_, -]*" title="Condition codes separated by commas">
-        <span class="field__hint">Condition codes, separated by commas, e.g. PENICILLIN_ALLERGY, NSAID_ALLERGY, STOMACH_ULCER, ASTHMA. Leave empty if none.</span>
-      </label>
+          <fieldset class="field condition-picks">
+        <legend>Conditions &amp; allergies</legend>
+        {% for code, label in [('PENICILLIN_ALLERGY', 'Penicillin Allergy'), ('NSAID_ALLERGY', 'NSAID Allergy'), ('STOMACH_ULCER', 'Stomach Ulcer'), ('ASTHMA', 'Asthma')] %}
+        <label class="condition-pick"><input type="checkbox" name="condition_codes" value="{{ code }}"> {{ label }}</label>
+        {% endfor %}
+        <span class="field__hint">Tick all that apply. Leave empty if none.</span>
+      </fieldset>
       <button class="btn btn--block" type="submit">Save patient</button>
     </form>
   </div>
