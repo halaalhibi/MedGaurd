@@ -4,6 +4,7 @@ Handles HTTP requests, clinician login sessions, HTML template rendering,
 and the JSON graph endpoint while delegating all business logic to services.
 """
 
+import re
 from flask import (
     Flask,
     flash,
@@ -67,6 +68,51 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
         flash(f"Welcome, {user.full_name} ({user.role}).", "success")
         return redirect(url_for("dashboard"))
 
+    USERNAME_PATTERN = re.compile(r"[a-z0-9_.-]{3,30}")
+
+    @app.get("/register")
+    def register_page():
+        """Render the clinician sign-up form (same page as login, in register mode)."""
+        if _current_user() is not None:
+            return redirect(url_for("dashboard"))
+        return render_template("login.html", mode="register", form={})
+
+    @app.post("/register")
+    def register_submit():
+        """Create a Doctor or Pharmacist account via AuthService, then sign the new user in."""
+        form = {
+            "username": request.form.get("username", "").strip().lower(),
+            "full_name": request.form.get("full_name", "").strip(),
+            "role": request.form.get("role", "").strip().upper(),
+        }
+        password = request.form.get("password", "")
+        confirm = request.form.get("confirm_password", "")
+        try:
+            if not USERNAME_PATTERN.fullmatch(form["username"]):
+                raise ValidationError(
+                    "Username must be 3-30 characters: lowercase letters, numbers, '.', '_' or '-'."
+                )
+            if len(form["full_name"]) > 80:
+                raise ValidationError("Full name must be at most 80 characters.")
+            if len(password) > 128:
+                raise ValidationError("Password must be at most 128 characters.")
+            if password != confirm:
+                raise ValidationError("Passwords do not match.")
+            user = auth_service.register_user(
+                username=form["username"],
+
+                full_name=form["full_name"],
+                role=form["role"],
+                password=password,
+            )
+        except ValidationError as err:
+            flash(str(err), "error")
+            return render_template("login.html", mode="register", form=form), 400
+
+        session.clear()
+        session["username"] = user.username
+        flash(f"Account created. Welcome, {user.full_name} ({user.role}).", "success")
+        return redirect(url_for("dashboard"))
     @app.post("/logout")
     def logout():
         """Clear the active clinician session and redirect to the login page."""
