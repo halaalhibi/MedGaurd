@@ -19,7 +19,7 @@ from flask import (
 )
 
 from database.base import PrescriptionRepository
-from domain.alerts import write_safety_receipt
+from domain.alerts import ConsoleAlert, write_safety_receipt
 from domain.models import (
     AuthorizationError,
     DatabaseConnectionError,
@@ -47,7 +47,7 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
         return response
 
     auth_service = AuthService(repo)
-    rx_service = PrescriptionService(repo)
+    rx_service = PrescriptionService(repo, alert_channels=[ConsoleAlert()])
 
     def _current_user():
         """Return the currently logged-in User from the Flask session, or None."""
@@ -113,7 +113,6 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
                 raise ValidationError("Passwords do not match.")
             user = auth_service.register_user(
                 username=form["username"],
-
                 full_name=form["full_name"],
                 role=form["role"],
                 password=password,
@@ -126,6 +125,7 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
         session["username"] = user.username
         flash(f"Account created. Welcome, {user.full_name} ({user.role}).", "success")
         return redirect(url_for("dashboard"))
+
     @app.post("/logout")
     def logout():
         """Clear the active clinician session and redirect to the login page."""
@@ -145,7 +145,7 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
             {"patient": p, "conditions": repo.get_patient_conditions(p.id)}
             for p in patients
         ]
-        alerts = repo.list_alerts(limit=10)
+        alerts = repo.list_alerts(limit=10, owner_username=user.username)
         return render_template(
             "dashboard.html",
             user=user,
@@ -188,7 +188,7 @@ def create_app(repo: PrescriptionRepository, secret_key: str) -> Flask:
         user = _current_user()
         if user is None:
             return redirect(url_for("login_page"))
-        alerts = repo.list_alerts(limit=50)
+        alerts = repo.list_alerts(limit=50, owner_username=user.username)
         return render_template(
             "alerts.html",
             user=user,

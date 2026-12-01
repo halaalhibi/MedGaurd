@@ -35,7 +35,7 @@ class InMemoryRepository(PrescriptionRepository):
         self._interactions: dict[tuple[str, str], tuple[str, str]] = {}
         self._contraindications: dict[tuple[str, str], tuple[str, str]] = {}
         self._prescriptions: list[dict] = []
-        self._alerts: list[SafetyAlert] = []
+        self._alerts: list[tuple[str, SafetyAlert]] = []
 
     def _active_med_codes(self, patient_id: str) -> list[str]:
         """Return unique medication codes from APPROVED or OVERRIDDEN prescriptions."""
@@ -275,7 +275,8 @@ class InMemoryRepository(PrescriptionRepository):
             }
         )
         if alert is not None:
-            self._alerts.append(alert)
+            owner = self._patient_owner.get(request.patient_id, username)
+            self._alerts.append((owner, alert))
 
     def get_patient_graph(self, patient_id: str) -> dict:
         """Build a nodes-and-edges dictionary for interactive graph rendering."""
@@ -290,7 +291,8 @@ class InMemoryRepository(PrescriptionRepository):
 
         for cond in self.get_patient_conditions(patient_id):
             cid = f"COND:{cond.code}"
-            nodes[cid] = {"id": cid, "label": cond.name, "group": "condition"}
+            group = "allergy" if cond.kind == "allergy" else "condition"
+            nodes[cid] = {"id": cid, "label": cond.name, "group": group}
             edges.append({"from": patient.id, "to": cid, "label": "HAS_CONDITION"})
 
         for med_code in self._active_med_codes(patient_id):
@@ -306,9 +308,14 @@ class InMemoryRepository(PrescriptionRepository):
 
         return {"nodes": list(nodes.values()), "edges": edges}
 
-    def list_alerts(self, limit: int = 20) -> list[SafetyAlert]:
-        """Return the most recent safety alerts stored in memory."""
-        return list(reversed(self._alerts))[: int(limit)]
+    def list_alerts(self, limit: int = 20, owner_username: str | None = None) -> list[SafetyAlert]:
+        """Return the most recent safety alerts, optionally scoped to owner_username's patients."""
+        items = [
+            alert
+            for owner, alert in reversed(self._alerts)
+            if owner_username is None or owner == owner_username
+        ]
+        return items[: int(limit)]
 
     # --- Knowledge Graph Setup (Seeding) -------------------------------------
 

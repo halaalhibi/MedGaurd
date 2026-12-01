@@ -47,6 +47,7 @@ def build_parser():
 
     alerts = commands.add_parser("alerts")
     alerts.add_argument("--limit", type=int, default=10)
+    alerts.add_argument("--user", default=None)
 
     serve = commands.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
@@ -156,12 +157,20 @@ def handle_prescribe(
     return 0
 
 
-def handle_alerts(repo: PrescriptionRepository, args: argparse.Namespace) -> int:
-    """Show recent safety alerts."""
+def handle_alerts(
+    auth_service: AuthService,
+    repo: PrescriptionRepository,
+    args: argparse.Namespace,
+) -> int:
+    """Show recent safety alerts, optionally filtered to one clinician's patients."""
     if args.limit <= 0:
         raise ValidationError("The alert limit must be a positive integer.")
 
-    alerts = repo.list_alerts(limit=args.limit)
+    owner_username = None
+    if args.user:
+        owner_username = auth_service.require_user(args.user).username
+
+    alerts = repo.list_alerts(limit=args.limit, owner_username=owner_username)
 
     if not alerts:
         print("There are no alerts.")
@@ -216,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
             return handle_prescribe(auth_service, rx_service, args)
 
         if args.command == "alerts":
-            return handle_alerts(repo, args)
+            return handle_alerts(auth_service, repo, args)
 
         if args.command == "serve":
             return handle_serve(repo, config, args)

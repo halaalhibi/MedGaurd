@@ -576,12 +576,13 @@ class Neo4jRepository(PrescriptionRepository):
             for r in tx.run(
                 """
                 MATCH (p:Patient {id: $pid})-[:HAS_CONDITION]->(c:Condition)
-                RETURN c.code AS code, c.name AS name
+                RETURN c.code AS code, c.name AS name, c.kind AS kind
                 """,
                 pid=patient_id,
             ):
                 cid = f"COND:{r['code']}"
-                _add_node(cid, r["name"], "condition")
+                group = "allergy" if r["kind"] == "allergy" else "condition"
+                _add_node(cid, r["name"], group)
                 _add_edge(patient_id, cid, "HAS_CONDITION")
 
             for r in tx.run(
@@ -604,20 +605,34 @@ class Neo4jRepository(PrescriptionRepository):
 
         return self._execute_read(_tx)
 
-    def list_alerts(self, limit: int = 20) -> list[SafetyAlert]:
-        """Query the latest :SafetyAlert nodes ordered by creation timestamp descending."""
+    def list_alerts(self, limit: int = 20, owner_username: str | None = None) -> list[SafetyAlert]:
+        """Query the latest :SafetyAlert nodes, optionally scoped to owner_username's patients."""
 
         def _tx(tx):
-            rows = tx.run(
-                """
-                MATCH (a:SafetyAlert)
-                RETURN a.id AS id, a.severity AS severity, a.message AS message,
-                       a.created_at AS created_at, a.channel AS channel
-                ORDER BY a.created_at DESC
-                LIMIT $limit
-                """,
-                limit=int(limit),
-            )
+            if owner_username is not None:
+                rows = tx.run(
+                    """
+                    MATCH (:User {username: $owner})-[:MANAGES]->(:Patient)
+                          -[:HAS_PRESCRIPTION]->(:Prescription)-[:TRIGGERED_ALERT]->(a:SafetyAlert)
+                    RETURN a.id AS id, a.severity AS severity, a.message AS message,
+                           a.created_at AS created_at, a.channel AS channel
+                    ORDER BY a.created_at DESC
+                    LIMIT $limit
+                    """,
+                    owner=owner_username,
+                    limit=int(limit),
+                )
+            else:
+                rows = tx.run(
+                    """
+                    MATCH (a:SafetyAlert)
+                    RETURN a.id AS id, a.severity AS severity, a.message AS message,
+                           a.created_at AS created_at, a.channel AS channel
+                    ORDER BY a.created_at DESC
+                    LIMIT $limit
+                    """,
+                    limit=int(limit),
+                )
             return [
                 SafetyAlert(
                     id=r["id"],

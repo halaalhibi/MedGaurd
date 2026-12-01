@@ -140,8 +140,8 @@ class PrescriptionRepository(ABC):
         pass
 
     @abstractmethod
-    def list_alerts(self, limit: int = 20) -> list[SafetyAlert]:
-        """Return the most recent safety alerts stored in the database."""
+    def list_alerts(self, limit: int = 20, owner_username: str | None = None) -> list[SafetyAlert]:
+        """Return the most recent safety alerts, optionally scoped to one clinician's patients."""
         pass
 
     # --- Knowledge Graph Setup (Seeding) -------------------------------------

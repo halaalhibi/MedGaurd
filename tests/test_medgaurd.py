@@ -185,10 +185,19 @@ def test_security_malicious_inputs_and_cross_user_access(capsys, monkeypatch):
     app.config["TESTING"] = True
     client = app.test_client()
 
-    # Login as dr_sara (owns P1, P2 — must NOT access pharm_ali's P3)
+    # Login as dr_sara (owns P1, P2 — must NOT access pharm_ali's P3 or see P3's alerts)
+    pharm = AuthService(repo).require_user("pharm_ali")
+    PrescriptionService(repo).prescribe(
+        PrescriptionRequest("P3", "IBUPROFEN", 400, 1),
+        pharm,
+        policy_name="strict",
+    )
     client.post("/login", data={"username": "dr_sara", "password": "doctor123"})
     forbidden = client.get("/api/patients/P3/graph")
     assert forbidden.status_code == 403
+    sara_alerts = client.get("/alerts")
+    assert sara_alerts.status_code == 200
+    assert b"Zeynep Demir" not in sara_alerts.data
 
     # Cypher-injection-like patient ID rejected cleanly
     bad_pt = client.post(
